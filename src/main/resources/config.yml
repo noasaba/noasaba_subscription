@@ -1,0 +1,24 @@
+terms-version: 1
+# Positive values enable purchasing. Zero or negative prices disable that plan.
+max-prepaid-days: 90
+renewal-at-minutes: 5
+reconcile-interval-minutes: 10
+clock-rollback-threshold-seconds: 300
+debug: false
+plans:
+  home_2:
+    enabled: true
+    duration-days: 30
+    price-points: 0
+    max-homes: 2
+  home_3:
+    enabled: true
+    duration-days: 30
+    price-points: 0
+    max-homes: 3
+  home_plus:
+    enabled: true
+    duration-days: 30
+    price-points: 0
+    max-homes: 3
+    max-public-homes: 1

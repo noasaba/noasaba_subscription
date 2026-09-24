@@ -1,0 +1,13 @@
+.gradle/
+build/
+run/
+.idea/
+*.iml
+data/
+runtime/
+runtime-test/
+runtime-test-files/
+e2e-data/
+*.db
+*.db-shm
+*.db-wal
