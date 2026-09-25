@@ -1,47 +1,33 @@
 # Operations
 
-noasaba / nanosize
+**noasaba / nanosize** · noasaba_subscription 0.4.0
 
-## VotingPlugin
+## Startup dependencies and data
 
-This build compiles against `com.bencodez:votingplugin:7.1.1` and calls the `VotingPlugin` plugin API directly. Point reads, `removePoints(int)`, and `addPoints(int)` are synchronous and are dispatched through the Bukkit main thread. Keep payment requests serialized per player. The API has no transaction identifier and no atomic compare-and-debit operation.
+`plugin.yml` hard-depends on `HuskHomes`, `LuckPerms`, and `VotingPlugin`; PlaceholderAPI is optional. The SQLite database at `plugins/NoasabaSubscription/subscriptions.db` is authoritative. Schema 1/2 upgrades to schema 3 transactionally. Before an upgrade the plugin makes a SQLite `VACUUM INTO` copy under `plugins/NoasabaSubscription/backups/`; startup stops if that backup fails. Keep normal server-level backups too.
 
-The plugin stores `DEBITTING` before calling VotingPlugin. If it restarts with that operation state, the result is ambiguous and it will never debit again automatically. Review VotingPlugin's balance and the operation UUID manually before taking a support action. A failure during the debit call is also treated as ambiguous unless the provider is demonstrably unavailable before any debit call.
+`products.yml` is parsed once at startup and on `/sub reload`. The new immutable snapshot is installed only after root YAML parsing succeeds. A malformed individual product is excluded and logged with a warning; other valid products remain available. An invalid root file leaves the previous snapshot installed during reload.
 
-The UUID lock and serialized queue protect concurrent calls made through this plugin in this JVM. `/homesub reload` swaps plan data on the existing service so an in-flight operation keeps the same per-player queue. These controls do not protect against other plugins changing the same user's points. If multiple Minecraft servers share VotingPlugin's MySQL data, per-JVM locks cannot make the read/check/debit sequence atomic across servers; network-wide purchasing must be kept disabled until an external distributed lock or transactional payment API is available. The current intended deployment is one noasaba_subscription server process.
+## Vote Point safety
 
-Set each `plans.<id>.price-points` to a positive value before offering it. A zero or negative price marks the plan unavailable and the GUI shows `価格未設定`. Do not set live prices until they are derived from the production VotingPlugin reward configuration.
+The VotingPlugin adapter invokes its synchronous API on the Bukkit main thread. The subscription database work is asynchronous. Purchase and renewal operations are persisted before the debit call. `DEBITTING` after a crash means the result is ambiguous: the plugin marks it for review and never automatically retries the debit. The API has no provider transaction ID or atomic compare-and-debit operation.
 
-## LuckPerms / HuskHomes
+Purchase and scheduler work are serialized per player UUID inside this JVM, and repeated expiry work re-reads the current subscription before charging. The gateway also serializes this plugin's provider calls per UUID. Other plugins can still change balances between a balance read and debit, and JVM locks do not coordinate multiple servers. Do not run two subscription servers against a shared VotingPlugin database without a distributed lock or an atomic provider debit API.
 
-LuckPerms is the entitlement projection and SQLite remains the subscription source of truth. Reconciliation adds only a temporary inheritance node for one of:
+## LuckPerms projection
 
-- `noasaba_subscription_home_2`
-- `noasaba_subscription_home_3`
-- `noasaba_subscription_home_plus`
+Each player's managed projection is stored in a dedicated group named from that UUID. Only permission nodes in that dedicated group and that player's inheritance into the dedicated group are changed. Existing unrelated groups, inheritance nodes, and direct permissions remain intact. Projection is recomputed from the entitlements accepted and saved with subscriptions, not from the current product display or terms.
 
-The inheritance node expiry is set to the exact SQLite `period_end`. The plugin removes only temporary player inheritance nodes to those three managed groups. It does not remove unrelated parents or direct nodes. Managed group setup changes only the four HuskHomes permission keys owned by this plugin and preserves other keys.
+Home data and privacy are owned by HuskHomes. This plugin never edits HuskHomes storage, deletes Homes, or automatically changes PublicHome privacy on expiry. Reduced entitlement limits may make existing Homes dormant under the Home access policy while preserving them.
 
-The plugin never edits HuskHomes storage or changes existing Home privacy. HOME_PLUS expiration therefore does not automatically privatize homes: an API operation plus durable tracking that this plugin initiated that exact privacy change is required before such a feature can be safe.
+## Monitoring and recovery
 
-## PlaceholderAPI
+Use `/sub admin status` and `/sub admin doctor` for a non-destructive summary. `/sub admin reconcile <player>` reapplies the SQLite entitlement projection. Operation recovery runs at startup. Never manually change operation states or balances to “retry” an ambiguous debit. Compare the operation UUID, SQLite history, and VotingPlugin's own records before any manual support action.
 
-PlaceholderAPI remains optional. When installed, this expansion registers under identifier `noasaba_subscription` (`%noasaba_subscription_plan%`, `%noasaba_subscription_status%`, `%noasaba_subscription_expiry%`, `%noasaba_subscription_remaining%`, `%noasaba_subscription_auto_renew%`, `%noasaba_subscription_next_plan%`). Values are served from an asynchronous subscription view cache; an empty string means the cache is still loading or the optional subscription value is unset.
+## API and placeholders
 
-## Production verification still required
+The public API is registered as `com.noasaba.subscription.api.SubscriptionApi` in Bukkit `ServicesManager`. Calls return `CompletableFuture`; returned records and collections are immutable. Optional PlaceholderAPI identifiers and legacy aliases from earlier versions remain available.
 
-- Exercise online and offline UUID point reads against the installed VotingPlugin 7.1.1 and production SQL backend.
-- Confirm the installed server stack's main-thread scheduling behavior and startup load order.
-- Validate renewal, provider outage, ambiguous debit, and LuckPerms outage with a disposable account and non-production database.
-- Confirm actual HuskHomes 4.11 behavior for Homes over a reduced limit. This plugin only projects permission nodes and does not alter Home data.
-# Home access policy (0.3.0)
+## Deployment
 
-HuskHomes remains the source of truth for Home records. The subscription database stores Home UUID, canonical identifier, a player's selection timestamp, and ACTIVE/DORMANT projection state only; it never stores coordinates or edits HuskHomes storage. HuskHomes 4.11 exposes stable `Home#getUuid()` identifiers and `HuskHomesAPI#getUserHomes(User)` / `getMaxHomeSlots(OnlineUser)`.
-
-`/homesub homes` lists every Home and `/homesub homes <name>` raises that Home to the top of the persisted selection order. On a limit decrease the controller keeps prior ACTIVE selections first, then prefers the oldest `PositionMeta#getCreationTime()` as deterministic fallback. If a timestamp is absent, canonical `Home#getSafeIdentifier()` lexical order breaks ties and supplies fallback ordering. On a limit increase it reactivates Homes in that order. Deleting an ACTIVE Home leaves its slot vacant until the player explicitly selects another Home or the effective Home limit increases. Dormant Home data is never deleted by this plugin; owners may use HuskHomes `/delhome` to delete it themselves.
-
-The controller uses HuskHomes `TeleportEvent` and `TeleportWarmupEvent` to cancel teleports to dormant Home objects for both owners and visitors to PublicHomes, and `HomeEditEvent` to block editing. A visitor's request is checked against the owner's persisted Home access snapshot and effective public-home capacity from `getMaxPublicHomeSlots(OnlineUser)`. If the owner snapshot predates an expiry or plan change, or has not loaded, the request is denied until a fresh snapshot is available. A same-plan automatic renewal keeps its snapshot valid. It does not cancel `HomeDeleteEvent` or `HomeListEvent`. `noasaba.subscription.bypass` (op-default) bypasses the restriction. Capacity comes from HuskHomes' public slot APIs, so effective rank/donor permissions remain authoritative.
-
-SQLite schema migration 1→2 adds `home_access` and `home_access_state`; no existing subscription rows are rewritten.
-
-PlaceholderAPI 2.12.3 parses the first underscore as the identifier/parameter separator. The plugin registers the required `noasaba_subscription` internal expansion and a persistent `noasaba` compatibility expansion so `%noasaba_subscription_plan%` and the other requested forms resolve through PAPI's standard parser. Both are unregistered on plugin disable.
+Before installing, stop the target server cleanly, keep a backup of its plugin data directory, replace the plugin JAR, and review its startup log. Apply production prices only after they are approved; repository defaults are zero. Exercise catalog reload, purchase, renewal, expiry, offline-player entitlement reconciliation, and restart recovery in STAGING first.

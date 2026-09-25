@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "com.noasaba"
-version = "0.3.1"
+version = "0.4.0"
 
 repositories {
     mavenCentral()
@@ -24,6 +24,7 @@ dependencies {
     implementation("org.xerial:sqlite-jdbc:3.50.3.0")
     testImplementation(platform("org.junit:junit-bom:5.13.4"))
     testImplementation("org.junit.jupiter:junit-jupiter")
+    testImplementation("org.spigotmc:spigot-api:26.2-R0.1-SNAPSHOT")
     testImplementation("net.luckperms:api:5.5")
     testImplementation("me.clip:placeholderapi:2.12.3")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")

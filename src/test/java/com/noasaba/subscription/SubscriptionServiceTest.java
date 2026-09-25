@@ -55,6 +55,8 @@ class SubscriptionServiceTest {
             service.recoverOperations().get(5,TimeUnit.SECONDS);
             assertEquals(SubscriptionStatus.ACTIVE,service.get(player).get(5,TimeUnit.SECONDS).orElseThrow().status());
             assertEquals(1,votes.debits.get());
+            service.recoverOperations().get(5,TimeUnit.SECONDS);
+            try(var c=db.connection();var p=c.prepareStatement("SELECT COUNT(*) FROM history WHERE player_uuid=? AND event_type='PURCHASE'")){p.setString(1,player.toString());try(var rs=p.executeQuery()){assertTrue(rs.next());assertEquals(1,rs.getInt(1));}}
         }
     }
 
@@ -75,6 +77,16 @@ class SubscriptionServiceTest {
             SubscriptionService service=new SubscriptionService(db,votes,lp,Map.of("home_2",new SubscriptionPlan("home_2",true,30,0,2,0)),1);
             assertTrue(service.purchase(UUID.randomUUID(),"home_2").get(5,TimeUnit.SECONDS).contains("価格"));
             assertEquals(0,votes.debits.get());
+        }
+    }
+
+    @Test void paidPendingEntitlementBlocksASecondDebit() throws Exception {
+        FakeVotes votes=new FakeVotes(50);FakeEntitlements lp=new FakeEntitlements();UUID player=UUID.randomUUID();long now=System.currentTimeMillis();
+        try(Database db=new Database(temp.toFile())){
+            new SubscriptionRepository(db).save(new Subscription("paid-pending",player,"homes","home_2","legacy-v2","votingplugin",10,30L*86_400_000L,"","",
+                    SubscriptionStatus.PAID_PENDING_ENTITLEMENT,now,now+30L*86_400_000L,true,null,null,null,1,null,now,now));
+            String message=service(db,votes,lp).purchase(player,"home_2").get(5,TimeUnit.SECONDS);
+            assertTrue(message.contains("未完了"));assertEquals(0,votes.debits.get());
         }
     }
 

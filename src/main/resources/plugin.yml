@@ -3,12 +3,16 @@ version: ${version}
 main: com.noasaba.subscription.SubscriptionPlugin
 api-version: '26.2'
 author: nanosize
-description: 'noasaba / nanosize — Vote Point subscriptions for HuskHomes'
+description: 'noasaba / nanosize — catalog-driven subscription engine'
 website: https://noasaba.com
-softdepend: [LuckPerms, HuskHomes, VotingPlugin, PlaceholderAPI]
+depend: [HuskHomes, LuckPerms, VotingPlugin]
+softdepend: [PlaceholderAPI]
 commands:
+  sub:
+    description: Browse subscription products and manage contracts
+    usage: /sub [status|auto|renew|reload|admin]
   homesub:
-    description: Manage your Home subscription
+    description: Compatibility alias for /sub
     usage: /homesub [status|homes [Home名]|auto|renew|admin]
 permissions:
   noasaba.subscription.admin:

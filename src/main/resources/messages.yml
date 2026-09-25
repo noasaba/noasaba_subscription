@@ -1,0 +1,5 @@
+messages:
+  catalog-reloaded: "Product catalog reloaded."
+  catalog-reload-failed: "Catalog syntax is invalid; the previous catalog is still active."
+  stale-product: "Product terms changed. Review the updated product before purchasing."
+  purchase-processing: "Purchase is being processed."

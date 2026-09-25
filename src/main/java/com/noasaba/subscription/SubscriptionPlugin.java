@@ -4,9 +4,13 @@ import com.noasaba.subscription.api.SubscriptionApi;
 import com.noasaba.subscription.api.SubscriptionApiProvider;
 import com.noasaba.subscription.command.SubscriptionCommand;
 import com.noasaba.subscription.command.SubscriptionGui;
+import com.noasaba.subscription.catalog.ProductCatalog;
+import com.noasaba.subscription.catalog.ProductCatalogLoader;
+import com.noasaba.subscription.catalog.ProductCatalogManager;
+import com.noasaba.subscription.billing.BillingProvider;
+import com.noasaba.subscription.billing.VotingPluginBillingProvider;
 import com.noasaba.subscription.domain.SubscriptionPlan;
 import com.noasaba.subscription.integration.LuckPermsEntitlements;
-import com.noasaba.subscription.integration.LuckPermsGroupSetup;
 import com.noasaba.subscription.integration.HomeAccessController;
 import com.noasaba.subscription.integration.VotePointGateway;
 import com.noasaba.subscription.integration.VotingPluginVotePointGateway;
@@ -21,6 +25,8 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.plugin.ServicePriority;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.configuration.InvalidConfigurationException;
+import org.bukkit.configuration.file.YamlConfiguration;
 import java.sql.SQLException;
 import java.util.*;
 import java.util.concurrent.CompletionException;
@@ -37,6 +43,9 @@ public final class SubscriptionPlugin extends JavaPlugin implements Listener {
     private HomeAccessController homeAccess;
     private final Map<UUID, java.util.Optional<com.noasaba.subscription.domain.Subscription>> viewCache = new ConcurrentHashMap<>();
     private int renewalTask=-1;
+    private ProductCatalogManager catalogManager;
+    private ProductCatalogLoader catalogLoader;
+    private YamlConfiguration messages=new YamlConfiguration();
 
     @Override public void onEnable() {
         saveDefaultConfig();
@@ -45,10 +54,6 @@ public final class SubscriptionPlugin extends JavaPlugin implements Listener {
         try { luckPerms=LuckPermsProvider.get(); }
         catch(IllegalStateException e){ getLogger().severe("LuckPerms API unavailable; status/debug stay available and entitlement changes are disabled."); }
 
-        if(luckPerms!=null) LuckPermsGroupSetup.install(luckPerms).whenComplete((v,error)-> {
-            if(error!=null) getLogger().severe("Could not prepare managed LuckPerms groups: "+root(error).getMessage());
-            else getLogger().info("Managed subscription groups are ready.");
-        });
         if(getServer().getPluginManager().getPlugin("HuskHomes")==null || !getServer().getPluginManager().isPluginEnabled("HuskHomes"))
             getLogger().warning("HuskHomes unavailable; Home limit entitlements may not be enforced until it is enabled.");
         VotingPluginVotePointGateway voteGateway = null;
@@ -58,6 +63,12 @@ public final class SubscriptionPlugin extends JavaPlugin implements Listener {
         } else {
             getLogger().warning("VotingPlugin API unavailable; status/debug remain enabled and purchases fail closed.");
         }
+        saveResourceIfMissing("products.yml"); saveResourceIfMissing("messages.yml");
+        try{messages.load(new java.io.File(getDataFolder(),"messages.yml"));}catch(Exception invalid){getLogger().warning("Could not parse messages.yml; using built-in messages: "+invalid.getMessage());messages=new YamlConfiguration();}
+        var registry=com.noasaba.subscription.entitlement.EntitlementRegistry.builtIns();
+        catalogLoader=new ProductCatalogLoader(Set.of("votingplugin"),registry.types());catalogManager=new ProductCatalogManager(catalogLoader);
+        try{ProductCatalog loaded=catalogManager.reload(new java.io.File(getDataFolder(),"products.yml"));loaded.warnings().forEach(getLogger()::warning);getLogger().info("Loaded "+loaded.products().size()+" products");}
+        catch(Exception invalid){getLogger().severe("Could not load products.yml; no purchases available: "+invalid.getMessage());catalogManager.install(ProductCatalog.empty());}
         rebuildService(voteGateway);
         service.recoverOperations().exceptionally(e->{getLogger().severe("Billing operation recovery failed: "+root(e).getMessage());return null;});
         gui=new SubscriptionGui(this);
@@ -67,6 +78,7 @@ public final class SubscriptionPlugin extends JavaPlugin implements Listener {
         }
         getServer().getPluginManager().registerEvents(this,this);
         getServer().getPluginManager().registerEvents(gui,this);
+        Objects.requireNonNull(getCommand("sub")).setExecutor(new SubscriptionCommand(this));
         Objects.requireNonNull(getCommand("homesub")).setExecutor(new SubscriptionCommand(this));
         getServer().getServicesManager().register(SubscriptionApi.class,api,this,ServicePriority.Normal);
         if (getServer().getPluginManager().isPluginEnabled("PlaceholderAPI")) {
@@ -88,29 +100,15 @@ public final class SubscriptionPlugin extends JavaPlugin implements Listener {
 
     private VotePointGateway voteGateway;
     private void rebuildService(VotePointGateway gateway){
-        Map<String,SubscriptionPlan> plans=configuredPlans();
         voteGateway=gateway;
-        service=new SubscriptionService(database,gateway==null?new com.noasaba.subscription.integration.UnavailableVotePointGateway():gateway,luckPerms==null?new com.noasaba.subscription.integration.UnavailableEntitlementGateway():new LuckPermsEntitlements(luckPerms),plans,getConfig().getInt("terms-version",1));
+        Map<String,BillingProvider> providers=Map.of("votingplugin",new VotingPluginBillingProvider(gateway==null?new com.noasaba.subscription.integration.UnavailableVotePointGateway():gateway));
+        service=new SubscriptionService(database,providers,luckPerms==null?new com.noasaba.subscription.integration.UnavailableEntitlementGateway():new LuckPermsEntitlements(luckPerms),catalogManager.current(),getConfig().getInt("terms-version",1));
         api=new SubscriptionApiProvider(service);
     }
-
-    private Map<String,SubscriptionPlan> configuredPlans(){
-        Map<String,SubscriptionPlan> plans=new LinkedHashMap<>();
-        for(String id:List.of("home_2","home_3","home_plus")){
-            String path="plans."+id;
-            SubscriptionPlan p=new SubscriptionPlan(id,getConfig().getBoolean(path+".enabled",true),getConfig().getInt(path+".duration-days",30),
-                getConfig().getInt(path+".price-points",0),getConfig().getInt(path+".max-homes",1),getConfig().getInt(path+".max-public-homes",0));
-            plans.put(id,p);
-            if(p.pricePoints()<=0) getLogger().warning("Plan "+id+" is not purchasable: set plans."+id+".price-points to a positive value.");
-        }
-        return plans;
-    }
-
-    public SubscriptionPlan plan(String id){ return servicePlan(id); }
-    private SubscriptionPlan servicePlan(String id){
-        return new SubscriptionPlan(id,getConfig().getBoolean("plans."+id+".enabled",true),getConfig().getInt("plans."+id+".duration-days",30),getConfig().getInt("plans."+id+".price-points",0),getConfig().getInt("plans."+id+".max-homes",1),getConfig().getInt("plans."+id+".max-public-homes",0));
-    }
+    private void saveResourceIfMissing(String name){java.io.File file=new java.io.File(getDataFolder(),name);if(!file.exists())saveResource(name,false);}
+    public SubscriptionPlan plan(String id){var p=service.catalog().products().get(id);return p==null?new SubscriptionPlan(id,false,30,0,0,0):new SubscriptionPlan(id,p.enabled(),(int)Math.max(1,p.periodMillis()/86_400_000L),p.price(),0,0);}
     public SubscriptionGui gui(){return gui;}
+    public String message(String key,String fallback){return messages.getString("messages."+key,fallback);}
     public SubscriptionService service(){return service;}
     public HomeAccessController homeAccess(){return homeAccess;}
     public java.util.Optional<com.noasaba.subscription.domain.Subscription> cachedView(UUID id){return viewCache.get(id);}
@@ -127,17 +125,17 @@ public final class SubscriptionPlugin extends JavaPlugin implements Listener {
     private void refreshView(UUID id){ service.get(id).thenAccept(o -> viewCache.put(id,o)).exceptionally(e -> null); }
     public void refreshPlaceholderView(UUID id){refreshView(id);}
     public java.util.concurrent.CompletableFuture<Integer> votePoints(UUID id){return service.voteBalance(id);}
-    public void purchase(Player player,String plan){
-        player.sendMessage("購入を確認しています...");
-        service.purchase(player.getUniqueId(),plan).whenComplete((message,error)-> {refreshView(player.getUniqueId()); if(homeAccess!=null)homeAccess.refresh(player,false); Bukkit.getScheduler().runTask(this,()->player.sendMessage(error==null?message:"購入処理に失敗しました。管理者へoperation IDをお知らせください"));});
+    public void purchase(Player player,String plan){purchase(player,plan,null);}
+    public void purchase(Player player,String plan,String revision){
+        player.sendMessage(message("purchase-processing","購入を確認しています..."));
+        service.purchase(player.getUniqueId(),plan,revision).whenComplete((message,error)-> {refreshView(player.getUniqueId()); if(homeAccess!=null)homeAccess.refresh(player,false); Bukkit.getScheduler().runTask(this,()->player.sendMessage(error==null?message:"購入処理に失敗しました。管理者へoperation IDをお知らせください"));});
     }
     public void setAuto(Player player,boolean enabled){ service.setAutoRenew(player.getUniqueId(),enabled).whenComplete((m,e)->{refreshView(player.getUniqueId());Bukkit.getScheduler().runTask(this,()->player.sendMessage(e==null?m:"自動更新設定を保存できませんでした"));}); }
     public void showStatus(Player player){
-        service.get(player.getUniqueId()).whenComplete((o,e)->Bukkit.getScheduler().runTask(this,()->{
+        service.getSubscriptions(player.getUniqueId()).whenComplete((rows,e)->Bukkit.getScheduler().runTask(this,()->{
             if(e!=null){player.sendMessage("契約DBを読み取れませんでした");return;}
-            if(o.isEmpty()){player.sendMessage("契約はありません");return;}
-            var s=o.get(); long remaining=Math.max(0,s.periodEnd()-System.currentTimeMillis());
-            player.sendMessage("Plan: "+s.planId()+" | "+s.status()+" | 残り "+(remaining/3_600_000)+"時間 | auto renew="+s.autoRenew());
+            if(rows.isEmpty()){player.sendMessage("契約はありません");return;}
+            for(var s:rows){long remaining=Math.max(0,s.periodEnd()-System.currentTimeMillis());player.sendMessage(s.groupId()+": "+s.productId()+" | "+s.status()+" | 残り "+(remaining/3_600_000)+"時間 | auto renew="+s.autoRenew());}
         }));
     }
     public void reconcile(UUID id){reconcile(id,false);}
@@ -153,6 +151,19 @@ public final class SubscriptionPlugin extends JavaPlugin implements Listener {
             var s=o.get();sender.sendMessage(id+" plan="+s.planId()+" status="+s.status()+" expiry="+s.periodEnd()+" autoRenew="+s.autoRenew()+" next="+s.nextPlanId());
         }));
     }
+    public void adminStatus(org.bukkit.command.CommandSender sender){
+        service.getAll().whenComplete((rows,error)->Bukkit.getScheduler().runTask(this,()->{
+            if(error!=null){sender.sendMessage("Subscription status unavailable: "+root(error).getMessage());return;}
+            long active=rows.stream().filter(s->s.activeAt(System.currentTimeMillis())).count();
+            sender.sendMessage("noasaba_subscription "+getDescription().getVersion()+" · schema 3 · products "+service.catalog().products().size()+" · contracts "+rows.size()+" active "+active);
+        }));
+    }
+    public void doctor(org.bukkit.command.CommandSender sender){
+        sender.sendMessage("Doctor: database "+(database==null?"DOWN":"READY")+", catalog "+service.catalog().products().size()+" products, billing "+(service.providerAvailable()?"READY":"UNAVAILABLE"));
+        for(String name:List.of("LuckPerms","HuskHomes","VotingPlugin")){var dependency=getServer().getPluginManager().getPlugin(name);sender.sendMessage(name+": "+(dependency!=null&&dependency.isEnabled()?"enabled v"+dependency.getDescription().getVersion():"unavailable"));}
+        sender.sendMessage("PlaceholderAPI: "+(getServer().getPluginManager().isPluginEnabled("PlaceholderAPI")?"enabled":"optional / unavailable"));
+        service.getAll().whenComplete((rows,error)->Bukkit.getScheduler().runTask(this,()->sender.sendMessage("Database: "+(error==null?"READY · "+rows.size()+" subscriptions":"ERROR: "+root(error).getMessage()))));
+    }
     public void adminAction(org.bukkit.command.CommandSender sender,java.util.concurrent.CompletableFuture<String> result){
         result.whenComplete((message,error)->{
             if(error==null)service.getAll().thenAccept(this::cacheViews);
@@ -166,12 +177,17 @@ public final class SubscriptionPlugin extends JavaPlugin implements Listener {
         for(Player player:Bukkit.getOnlinePlayers()) reconcile(player.getUniqueId(),true);
     })); }
     private void cacheViews(List<com.noasaba.subscription.domain.Subscription> subscriptions){
-        for(var subscription:subscriptions)viewCache.put(subscription.playerId(),java.util.Optional.of(subscription));
+        viewCache.clear();
+        for(var subscription:subscriptions)if(subscription.groupId().equals("homes"))viewCache.put(subscription.playerId(),java.util.Optional.of(subscription));
     }
     @EventHandler public void onJoin(PlayerJoinEvent event){ reconcile(event.getPlayer().getUniqueId(),true); }
-    public void reloadPluginConfig(){
-        reloadConfig();
-        service.updatePlans(configuredPlans());
+    public boolean reloadPluginConfig(){
+        try{
+            reloadConfig();YamlConfiguration newMessages=new YamlConfiguration();newMessages.load(new java.io.File(getDataFolder(),"messages.yml"));
+            ProductCatalog loaded=catalogLoader.load(new java.io.File(getDataFolder(),"products.yml"));catalogManager.install(loaded);service.updateCatalog(loaded);messages=newMessages;
+            loaded.warnings().forEach(getLogger()::warning);getLogger().info("Loaded "+loaded.products().size()+" products");return true;
+        }
+        catch(Exception invalid){getLogger().warning("products.yml reload rejected; previous catalog retained: "+invalid.getMessage());return false;}
     }
     private static Throwable root(Throwable t){while(t instanceof CompletionException&&t.getCause()!=null)t=t.getCause();return t;}
 

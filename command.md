@@ -1,30 +1,28 @@
 # Commands and permissions
 
-Plugin command: `/homesub`
+`/sub` is the primary command. `/homesub` remains as a compatibility alias.
 
-| Command | Permission | Status |
+| Command | Permission | Effect |
 |---|---|---|
-| `/homesub` | none | Opens plan selection GUI |
-| `/homesub status` | none | Shows the sender's saved subscription |
-| `/homesub renew` | none | Opens plan selection GUI |
-| `/homesub homes` | none | Shows every saved Home and its ACTIVE/DORMANT state |
-| `/homesub homes <Home名>` | none | Sets that Home as the highest-priority Home selection |
-| `/homesub auto on\|off` | none | Changes auto-renew preference for the sender |
-| `/homesub admin reconcile <player>` | `noasaba.subscription.admin` | Reapplies the saved entitlement by UUID |
-| `/homesub admin inspect <player>` | `noasaba.subscription.admin` | Reads subscription state by UUID |
-| `/homesub admin extend <player> <days>` | `noasaba.subscription.admin` | Grants a manual extension, limited by `max-prepaid-days` |
-| `/homesub admin expire <player>` | `noasaba.subscription.admin` | Expires the contract and removes only the managed entitlement |
-| `/homesub reload` | `noasaba.subscription.reload` | Reloads plugin config and plan prices |
+| `/sub` | none | Opens the catalog-driven, paginated product GUI |
+| `/sub status` | none | Lists the sender's subscriptions by group |
+| `/sub renew` | none | Opens the product GUI |
+| `/sub auto on\|off` | none | Changes auto-renew for the `homes` group |
+| `/sub homes` | none | Lists Home states |
+| `/sub homes <Home名>` | none | Selects a Home for access management |
+| `/sub reload` | `noasaba.subscription.reload` | Atomically reloads `products.yml` without replacing the service or its locks |
+| `/sub admin status` | `noasaba.subscription.admin` | Shows schema, catalog, and contract summary |
+| `/sub admin doctor` | `noasaba.subscription.admin` | Checks dependency, catalog, billing, database, and operation recovery status |
+| `/sub admin inspect <player>` | `noasaba.subscription.admin` | Reads subscription state for a player |
+| `/sub admin reconcile <player>` | `noasaba.subscription.admin` | Reprojects subscription entitlements |
+| `/sub admin extend <player> <days>` | `noasaba.subscription.admin` | Manually extends the `homes` contract within `max-prepaid-days` |
+| `/sub admin expire <player>` | `noasaba.subscription.admin` | Expires the `homes` contract |
 
-Permissions declared in `plugin.yml`:
+`/homesub` accepts the same commands. Permissions declared in `plugin.yml`:
 
 - `noasaba.subscription.admin`
 - `noasaba.subscription.reload`
 - `noasaba.subscription.debug`
 - `noasaba.subscription.bypass`
 
-The `history` admin command is not implemented in this increment. Home access uses HuskHomes 4.11 public API events; it does not change or delete Home data. Dormant Homes remain visible and can be deleted by their owner. `noasaba.subscription.bypass` is op-default and bypasses dormant Home restrictions for recovery.
-
-## Important current limitations
-
-VotingPlugin API 7.1.1 is pinned and used for point balance and debit. All plan prices default to 0, so plans remain unavailable until configured. Point billing and renewals are serialized per UUID in this server process. The plugin does not change HuskHomes home data or privacy. LuckPerms groups and their HuskHomes limit permissions are prepared through the LuckPerms API. See `docs/operations.md` for cross-server and recovery limits.
+`debug` and `bypass` are reserved for diagnostics and Home recovery behavior. The plugin preserves Home records and removes only its dedicated LuckPerms projection.

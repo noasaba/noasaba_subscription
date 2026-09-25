@@ -1,0 +1,62 @@
+schema-version: 1
+products:
+  home_2:
+    enabled: true
+    group: homes
+    display:
+      name: "Home 2"
+      material: CHEST
+      order: 10
+      description:
+        - "Homeを最大2件まで利用できます"
+    billing:
+      provider: votingplugin
+      price: 0
+      period: 30d
+      auto-renew:
+        allowed: true
+        default: true
+    entitlements:
+      - type: huskhomes-home-limit
+        limit: 2
+  home_3:
+    enabled: true
+    group: homes
+    display:
+      name: "Home 3"
+      material: ENDER_CHEST
+      order: 20
+      description:
+        - "Homeを最大3件まで利用できます"
+    billing:
+      provider: votingplugin
+      price: 0
+      period: 30d
+      auto-renew:
+        allowed: true
+        default: true
+    entitlements:
+      - type: huskhomes-home-limit
+        limit: 3
+  home_plus:
+    enabled: true
+    group: homes
+    display:
+      name: "Home Plus"
+      material: NETHER_STAR
+      order: 30
+      description:
+        - "Homeを最大3件まで利用できます"
+        - "PublicHomeを1件公開できます"
+    billing:
+      provider: votingplugin
+      price: 0
+      period: 30d
+      auto-renew:
+        allowed: true
+        default: true
+    entitlements:
+      - type: huskhomes-home-limit
+        limit: 3
+      - type: huskhomes-public-home-limit
+        limit: 1
