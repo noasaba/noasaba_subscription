@@ -9,7 +9,7 @@ softdepend: [LuckPerms, HuskHomes, VotingPlugin, PlaceholderAPI]
 commands:
   homesub:
     description: Manage your Home subscription
-    usage: /homesub [status|auto|renew|admin]
+    usage: /homesub [status|homes [Home名]|auto|renew|admin]
 permissions:
   noasaba.subscription.admin:
     default: op

@@ -7,6 +7,8 @@ Plugin command: `/homesub`
 | `/homesub` | none | Opens plan selection GUI |
 | `/homesub status` | none | Shows the sender's saved subscription |
 | `/homesub renew` | none | Opens plan selection GUI |
+| `/homesub homes` | none | Shows every saved Home and its ACTIVE/DORMANT state |
+| `/homesub homes <Home名>` | none | Sets that Home as the highest-priority Home selection |
 | `/homesub auto on\|off` | none | Changes auto-renew preference for the sender |
 | `/homesub admin reconcile <player>` | `noasaba.subscription.admin` | Reapplies the saved entitlement by UUID |
 | `/homesub admin inspect <player>` | `noasaba.subscription.admin` | Reads subscription state by UUID |
@@ -21,7 +23,7 @@ Permissions declared in `plugin.yml`:
 - `noasaba.subscription.debug`
 - `noasaba.subscription.bypass`
 
-The `history` admin command is not implemented in this first increment.
+The `history` admin command is not implemented in this increment. Home access uses HuskHomes 4.11 public API events; it does not change or delete Home data. Dormant Homes remain visible and can be deleted by their owner. `noasaba.subscription.bypass` is op-default and bypasses dormant Home restrictions for recovery.
 
 ## Important current limitations
 

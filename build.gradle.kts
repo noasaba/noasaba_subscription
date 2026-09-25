@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "com.noasaba"
-version = "0.2.1"
+version = "0.3.1"
 
 repositories {
     mavenCentral()
@@ -20,11 +20,12 @@ dependencies {
     compileOnly("net.luckperms:api:5.5")
     compileOnly("net.william278.huskhomes:huskhomes-bukkit:4.11")
     compileOnly("com.bencodez:votingplugin:7.1.1")
-    compileOnly("me.clip:placeholderapi:2.12.2")
+    compileOnly("me.clip:placeholderapi:2.12.3")
     implementation("org.xerial:sqlite-jdbc:3.50.3.0")
     testImplementation(platform("org.junit:junit-bom:5.13.4"))
     testImplementation("org.junit.jupiter:junit-jupiter")
     testImplementation("net.luckperms:api:5.5")
+    testImplementation("me.clip:placeholderapi:2.12.3")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 

@@ -15,7 +15,7 @@ public final class SubscriptionService {
     private final HistoryRepository history;
     private final VotePointGateway votes;
     private final EntitlementGateway entitlements;
-    private final Map<String, SubscriptionPlan> plans;
+    private volatile Map<String, SubscriptionPlan> plans;
     private final int termsVersion;
     private final ConcurrentHashMap<UUID, CompletableFuture<Void>> queues = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, Object> voteLocks = new ConcurrentHashMap<>();
@@ -24,6 +24,11 @@ public final class SubscriptionService {
                                Map<String, SubscriptionPlan> plans, int termsVersion) {
         this.db=db; this.subscriptions=new SubscriptionRepository(db); this.operations=new OperationRepository(db);
         this.history=new HistoryRepository(db); this.votes=votes; this.entitlements=entitlements; this.plans=Map.copyOf(plans); this.termsVersion=termsVersion;
+    }
+
+    /** Replaces pricing/plan data without replacing the per-player operation queues. */
+    public void updatePlans(Map<String, SubscriptionPlan> plans) {
+        this.plans = Map.copyOf(plans);
     }
 
     public CompletableFuture<Optional<Subscription>> get(UUID player) {

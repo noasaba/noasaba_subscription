@@ -35,6 +35,8 @@ class SubscriptionServiceTest {
             SubscriptionService service=service(db,votes,lp);
             votes.ignoreBalanceRead=true;
             CompletableFuture<String> first=service.purchase(player,"home_2");
+            // Simulate /homesub reload while the first debit is still pending.
+            service.updatePlans(Map.of("home_2",new SubscriptionPlan("home_2",true,30,20,2,0)));
             CompletableFuture<String> second=service.purchase(player,"home_2");
             assertTrue(votes.debitStarted.await(5,TimeUnit.SECONDS)); votes.completeDebit.complete(VotePointGateway.DebitResult.DEBITED);
             assertTrue(first.get(5,TimeUnit.SECONDS).contains("購入"));
