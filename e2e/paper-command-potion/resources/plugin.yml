@@ -1,0 +1,13 @@
+name: CommandPotionE2E
+version: 1.0.0
+main: com.noasaba.e2e.CommandPotionE2E
+api-version: '26.2'
+author: nanosize
+website: https://noasaba.com
+description: Isolated Paper staging probe for command potion delivery and Home subscription projection. noasaba / nanosize
+depend:
+  - NoasabaSubscription
+  - VotingPlugin
+  - LuckPerms
+softdepend:
+  - PlaceholderAPI

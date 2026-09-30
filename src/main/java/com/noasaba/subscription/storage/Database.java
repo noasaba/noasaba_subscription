@@ -7,15 +7,22 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Instant;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class Database implements AutoCloseable {
-    public static final int SCHEMA_VERSION = 3;
+    public static final int SCHEMA_VERSION = 6;
     private final String jdbcUrl;
-    private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "NoasabaSubscription-DB"); t.setDaemon(true); return t;
-    });
+    private final AtomicBoolean closed = new AtomicBoolean();
+    private final ThreadLocal<Boolean> databaseWorker = ThreadLocal.withInitial(()->false);
+    private final ExecutorService executor = new ThreadPoolExecutor(1,1,0L,TimeUnit.MILLISECONDS,new LinkedBlockingQueue<>(),r->{
+        Thread t=new Thread(r,"NoasabaSubscription-DB");t.setDaemon(true);return t;
+    }){
+        @Override protected void beforeExecute(Thread thread,Runnable task){databaseWorker.set(true);super.beforeExecute(thread,task);}
+        @Override protected void afterExecute(Runnable task,Throwable failure){try{super.afterExecute(task,failure);}finally{databaseWorker.remove();}}
+    };
 
     public Database(File dataFolder) throws SQLException {
         if (!dataFolder.exists() && !dataFolder.mkdirs()) throw new SQLException("Could not create data directory: " + dataFolder);
@@ -51,7 +58,7 @@ public final class Database implements AutoCloseable {
     private static void backupBeforeMigration(File dataFolder, File database) throws SQLException {
         File backups = new File(dataFolder, "backups");
         if (!backups.exists() && !backups.mkdirs()) throw new SQLException("Could not create database backup directory");
-        File target = new File(backups, "subscriptions-before-v3-" + Instant.now().toEpochMilli() + ".db");
+        File target = new File(backups, "subscriptions-before-v" + SCHEMA_VERSION + "-" + Instant.now().toEpochMilli() + ".db");
         String escaped = target.getAbsolutePath().replace("'", "''");
         try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + database.getAbsolutePath()); Statement s = c.createStatement()) {
             s.execute("PRAGMA busy_timeout=5000");
@@ -67,7 +74,15 @@ public final class Database implements AutoCloseable {
         return c;
     }
     public ExecutorService executor() { return executor; }
-    public Connection connection() throws SQLException { return open(); }
+    public Connection connection() throws SQLException {
+        if(closed.get()&&!databaseWorker.get())throw new SQLException("Subscription database is closed");
+        Connection connection=open();
+        if(closed.get()&&!databaseWorker.get()){
+            connection.close();
+            throw new SQLException("Subscription database is closed");
+        }
+        return connection;
+    }
 
     private void migrate(Statement s, int current) throws SQLException {
         s.execute("CREATE TABLE IF NOT EXISTS schema_version(version INTEGER NOT NULL)");
@@ -81,10 +96,23 @@ public final class Database implements AutoCloseable {
         s.execute("CREATE TABLE IF NOT EXISTS home_access(player_uuid TEXT NOT NULL, home_uuid TEXT NOT NULL, home_key TEXT NOT NULL, selected_at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'DORMANT', updated_at INTEGER NOT NULL, PRIMARY KEY(player_uuid, home_uuid))");
         s.execute("CREATE INDEX IF NOT EXISTS home_access_player_idx ON home_access(player_uuid, selected_at DESC)");
         s.execute("CREATE TABLE IF NOT EXISTS home_access_state(player_uuid TEXT PRIMARY KEY, effective_limit INTEGER NOT NULL, updated_at INTEGER NOT NULL)");
+        s.execute("CREATE TABLE IF NOT EXISTS shop_orders(order_id TEXT PRIMARY KEY, player_uuid TEXT NOT NULL, product_id TEXT NOT NULL, product_revision TEXT NOT NULL, billing_provider TEXT NOT NULL, price INTEGER NOT NULL, price_amount TEXT NOT NULL DEFAULT '0', state TEXT NOT NULL, item_snapshot TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, error_code TEXT)");
+        s.execute("CREATE INDEX IF NOT EXISTS shop_orders_player_idx ON shop_orders(player_uuid, created_at)");
+        s.execute("CREATE INDEX IF NOT EXISTS shop_orders_pending_player_idx ON shop_orders(player_uuid, state, created_at)");
+        s.execute("CREATE TABLE IF NOT EXISTS shop_order_events(event_id INTEGER PRIMARY KEY AUTOINCREMENT, order_id TEXT NOT NULL, actor_uuid TEXT, actor_name TEXT NOT NULL, event_type TEXT NOT NULL, from_state TEXT, to_state TEXT NOT NULL, reason TEXT, created_at INTEGER NOT NULL, FOREIGN KEY(order_id) REFERENCES shop_orders(order_id))");
+        s.execute("CREATE INDEX IF NOT EXISTS shop_order_events_order_idx ON shop_order_events(order_id, event_id)");
 
         int version = current;
         if (version < 2) { s.executeUpdate("UPDATE schema_version SET version=2"); version = 2; }
         if (version < 3) migrateSubscriptionsToGroups(s);
+        if (version < 4) { s.executeUpdate("UPDATE schema_version SET version=4"); version = 4; }
+        if (version < 5) { s.executeUpdate("UPDATE schema_version SET version=5"); version = 5; }
+        if (version < 6) {
+            addColumn(s,"shop_orders","price_amount","TEXT NOT NULL DEFAULT '0'");
+            s.executeUpdate("UPDATE shop_orders SET price_amount=CAST(price AS TEXT) WHERE price_amount='0'");
+            s.executeUpdate("UPDATE schema_version SET version=6");
+            version=6;
+        }
         s.executeUpdate("UPDATE schema_version SET version=" + SCHEMA_VERSION);
     }
 
@@ -126,8 +154,6 @@ public final class Database implements AutoCloseable {
     }
 
     @Override public void close() {
-        executor.shutdown();
-        try { if (!executor.awaitTermination(10, TimeUnit.SECONDS)) executor.shutdownNow(); }
-        catch (InterruptedException e) { executor.shutdownNow(); Thread.currentThread().interrupt(); }
+        if(closed.compareAndSet(false,true))executor.shutdown();
     }
 }

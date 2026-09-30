@@ -15,6 +15,7 @@ import com.noasaba.subscription.storage.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.function.Supplier;
 
 /** Product-neutral subscription engine. The serialized unit is one player UUID. */
 public final class SubscriptionService {
@@ -22,17 +23,30 @@ public final class SubscriptionService {
     private final SubscriptionRepository subscriptions;
     private final OperationRepository operations;
     private final HistoryRepository history;
+    private final ShopOrderRepository shopOrders;
     private final EntitlementGateway entitlements;
     private final Map<String,BillingProvider> billingProviders;
     private final int termsVersion;
+    private final long billingTimeoutMillis;
     private volatile ProductCatalog catalog;
     private final ConcurrentHashMap<UUID,CompletableFuture<Void>> queues=new ConcurrentHashMap<>();
+    /** Provider-owned debit requests that outlived this service's bounded wait. */
+    private final ConcurrentHashMap<String,CompletableFuture<?>> inFlightDebits=new ConcurrentHashMap<>();
+    private volatile CompletableFuture<Void> billingRecoveryBarrier=CompletableFuture.completedFuture(null);
+    private boolean billingRecoveryStarted;
+    private CompletableFuture<Void> operationRecovery;
+    private volatile Throwable billingRecoveryFailure;
 
     public SubscriptionService(Database db,Map<String,BillingProvider> billingProviders,EntitlementGateway entitlements,
                                ProductCatalog catalog,int termsVersion){
+        this(db,billingProviders,entitlements,catalog,termsVersion,15_000L);
+    }
+    SubscriptionService(Database db,Map<String,BillingProvider> billingProviders,EntitlementGateway entitlements,
+                        ProductCatalog catalog,int termsVersion,long billingTimeoutMillis){
+        if(billingTimeoutMillis<1)throw new IllegalArgumentException("billingTimeoutMillis must be positive");
         this.db=db;this.subscriptions=new SubscriptionRepository(db);this.operations=new OperationRepository(db);
-        this.history=new HistoryRepository(db);this.entitlements=entitlements;this.billingProviders=Map.copyOf(billingProviders);
-        this.catalog=catalog;this.termsVersion=termsVersion;
+        this.history=new HistoryRepository(db);this.shopOrders=new ShopOrderRepository(db);this.entitlements=entitlements;this.billingProviders=Map.copyOf(billingProviders);
+        this.catalog=catalog;this.termsVersion=termsVersion;this.billingTimeoutMillis=billingTimeoutMillis;
     }
 
     /** Compatibility constructor for 0.3.x service tests and integrations. */
@@ -40,9 +54,24 @@ public final class SubscriptionService {
                                Map<String,SubscriptionPlan> plans,int termsVersion){
         this(db,Map.of("votingplugin",new VotingPluginBillingProvider(votes)),entitlements,catalogFromPlans(plans),termsVersion);
     }
+    SubscriptionService(Database db,VotePointGateway votes,EntitlementGateway entitlements,
+                        Map<String,SubscriptionPlan> plans,int termsVersion,long billingTimeoutMillis){
+        this(db,Map.of("votingplugin",new VotingPluginBillingProvider(votes)),entitlements,catalogFromPlans(plans),termsVersion,billingTimeoutMillis);
+    }
 
     public ProductCatalog catalog(){return catalog;}
     public void updateCatalog(ProductCatalog replacement){catalog=Objects.requireNonNull(replacement);}
+    /** Close the paid-action gate until both shop and subscription startup recovery finish. */
+    public synchronized void beginBillingRecovery(){
+        if(billingRecoveryStarted)throw new IllegalStateException("Billing recovery has already started");
+        billingRecoveryStarted=true;
+        billingRecoveryBarrier=new CompletableFuture<>();
+    }
+    public CompletableFuture<Void> billingRecoveryReady(){return billingRecoveryBarrier;}
+    public void completeBillingRecovery(){billingRecoveryFailure=null;billingRecoveryBarrier.complete(null);}
+    /** Keep the gate closed while allowing startup recovery to retry after transient storage/API failures. */
+    public void failBillingRecovery(Throwable failure){billingRecoveryFailure=Objects.requireNonNull(failure);}
+    public Optional<Throwable> billingRecoveryFailure(){return Optional.ofNullable(billingRecoveryFailure);}
     /** Retained for the 0.3.1 serialized-reload regression test. */
     public void updatePlans(Map<String,SubscriptionPlan> plans){updateCatalog(catalogFromPlans(plans));}
 
@@ -52,10 +81,17 @@ public final class SubscriptionService {
     public CompletableFuture<List<Subscription>> getAll(){return CompletableFuture.supplyAsync(()->{try{return subscriptions.findAll();}catch(Exception e){throw new CompletionException(e);}},db.executor());}
     public CompletableFuture<Integer> voteBalance(UUID player){return getBalance(player,"votingplugin");}
     public CompletableFuture<Integer> getBalance(UUID player,String provider){BillingProvider billing=billingProviders.get(provider);return billing==null?CompletableFuture.failedFuture(new IllegalArgumentException("Unknown billing provider "+provider)):billing.getBalance(player);}
+    /** Shared-currency hold queried by all purchase surfaces before starting a debit. */
+    public CompletableFuture<Boolean> hasUnresolvedPayment(UUID player){return hasUnresolvedPaymentAsync(player);}
 
     public CompletableFuture<String> purchase(UUID player,String productId){return purchase(player,productId,null);}
     public CompletableFuture<String> purchase(UUID player,String productId,String expectedRevision){
         return serialized(player,()->purchaseSerial(player,productId,expectedRevision));
+    }
+
+    /** Serializes other paid actions with subscription purchases and renewals for this UUID. */
+    public <T> CompletableFuture<T> executeSerialized(UUID player, Supplier<CompletableFuture<T>> action) {
+        return serialized(player, action::get);
     }
 
     private CompletableFuture<String> purchaseSerial(UUID player,String productId,String expectedRevision){
@@ -66,7 +102,9 @@ public final class SubscriptionService {
         if(billing==null)return CompletableFuture.completedFuture("決済providerが利用できません");
         if(!billing.isAvailable())return CompletableFuture.completedFuture("決済providerが利用できません");
         long now=System.currentTimeMillis();
-        return get(player,product.groupId()).thenCompose(existing->{
+        return hasUnresolvedPaymentAsync(player).thenCompose(blocked->blocked
+                ?CompletableFuture.completedFuture("未解決の決済結果があります。今回は請求していません。管理者の確認後に再度お試しください")
+                :get(player,product.groupId()).thenCompose(existing->{
             if(existing.filter(s->s.status()==SubscriptionStatus.PAID_PENDING_ENTITLEMENT||s.status()==SubscriptionStatus.RENEWAL_PENDING||s.status()==SubscriptionStatus.MANUAL_REVIEW).isPresent())
                 return CompletableFuture.completedFuture("このgroupには決済または特典反映の未完了契約があります。再請求せず、管理者へ確認してください");
             if(existing.filter(s->s.activeAt(now)).isPresent()){
@@ -79,10 +117,16 @@ public final class SubscriptionService {
                         .thenApply(v->"次回更新商品を "+product.displayName()+" に予約しました（現在の契約期間中は変更されません）");
             }
             return chargeNewSubscription(player,product,billing,now);
-        });
+        }));
     }
 
     private CompletableFuture<String> chargeNewSubscription(UUID player,ProductDefinition product,BillingProvider billing,long now){
+        return hasUnresolvedPaymentAsync(player).thenCompose(blocked->blocked
+                ?CompletableFuture.completedFuture("未解決の決済結果があります。今回は請求していません。管理者の確認後に再度お試しください")
+                :chargeNewSubscriptionAfterPaymentHold(player,product,billing,now));
+    }
+
+    private CompletableFuture<String> chargeNewSubscriptionAfterPaymentHold(UUID player,ProductDefinition product,BillingProvider billing,long now){
         String operationId=UUID.randomUUID().toString();
         String subscriptionId=UUID.randomUUID().toString();
         long end;
@@ -194,12 +238,82 @@ public final class SubscriptionService {
             return saveSubscription(expired).thenCompose(v->reconcile(player)).thenCompose(v->appendHistory(expired,"ADMIN_EXPIRE",0,s.periodEnd(),s.periodEnd(),null)).thenApply(v->"契約を失効しました");}));
     }
 
+    /** Operator resolution is permitted only after checking the provider's own records. */
+    public CompletableFuture<String> adminResolveAmbiguousPayment(String operationId,String outcome,UUID actorId,String actorName,String evidence){
+        String normalized=outcome.toLowerCase(Locale.ROOT);
+        if(!Set.of("not-charged","charged").contains(normalized))
+            return CompletableFuture.failedFuture(new IllegalArgumentException("Use not-charged or charged"));
+        String auditEvidence=normalizeResolutionEvidence(evidence);
+        if(auditEvidence==null)return CompletableFuture.failedFuture(new IllegalArgumentException("Resolution evidence is required (1-512 printable characters)"));
+        return CompletableFuture.supplyAsync(()->{try{return operations.get(operationId).orElseThrow(()->new IllegalArgumentException("Billing operation not found: "+operationId));}
+            catch(Exception e){throw new CompletionException(e);}},db.executor()).thenCompose(found->executeSerialized(found.playerId(),()->{
+                CompletableFuture<?> providerRequest=inFlightDebits.get(operationId);
+                if(providerRequest!=null&&!providerRequest.isDone())
+                    return CompletableFuture.failedFuture(new IllegalStateException("VotingPlugin debit request is still running; wait for it to settle before resolving this payment"));
+                CompletableFuture<Boolean> recoverable=normalized.equals("charged")?canRecoverConfirmedPayment(found):CompletableFuture.completedFuture(true);
+                return recoverable.thenCompose(canRecover->!canRecover
+                        ?CompletableFuture.failedFuture(new IllegalStateException("保存済み契約条件からの自動復旧ができないため解決を中止しました。operation="+operationId))
+                        :CompletableFuture.runAsync(()->{try{operations.resolveAmbiguous(operationId,normalized,actorId,actorName,auditEvidence);}catch(Exception e){throw new CompletionException(e);}},db.executor())
+                            .thenCompose(v->normalized.equals("charged")
+                                    ?recoverPaidOperation(operationId).thenApply(ignored->"決済済みとして記録し、契約と特典の復旧を実行しました。operation="+operationId)
+                                    :reconcile(found.playerId()).thenApply(ignored->"未課金として記録し、該当する管理対象特典を同期しました。operation="+operationId)));
+            }));
+    }
+
+    private CompletableFuture<Boolean> canRecoverConfirmedPayment(BillingOperation operation){
+        if(parseOperationMetadata(operation.metadata())!=null)return CompletableFuture.completedFuture(true);
+        if("legacy-v2".equals(operation.productRevision())&&catalog.products().containsKey(operation.productId()))
+            return CompletableFuture.completedFuture(true);
+        return get(operation.playerId(),operation.groupId()).thenApply(saved->saved.filter(s->
+                (operation.subscriptionId()==null||s.subscriptionId().equals(operation.subscriptionId()))
+                        &&(s.activeAt(System.currentTimeMillis())
+                        ||(s.status()==SubscriptionStatus.PAID_PENDING_ENTITLEMENT&&s.periodEnd()>System.currentTimeMillis())
+                        ||("RENEWAL".equals(operation.operationType())&&isLegacyRenewalRange(operation.metadata())))).isPresent());
+    }
+    private static boolean isLegacyRenewalRange(String metadata){
+        if(metadata==null)return false;
+        try{String[] values=metadata.split(":",-1);return values.length==2&&Long.parseLong(values[0])<Long.parseLong(values[1]);}
+        catch(RuntimeException invalid){return false;}
+    }
+
     public CompletableFuture<Void> reconcile(UUID player){
         return getSubscriptions(player).thenCompose(rows->entitlements.reconcile(player,rows)).thenCompose(v->getSubscriptions(player)).thenCompose(rows->{
             List<CompletableFuture<Void>> activations=rows.stream().filter(s->s.status()==SubscriptionStatus.PAID_PENDING_ENTITLEMENT&&s.periodEnd()>System.currentTimeMillis())
                     .map(s->saveSubscription(copy(s,SubscriptionStatus.ACTIVE,s.periodStart(),s.periodEnd(),s.autoRenew(),s.nextProductId(),s.nextProductRevision(),s.nextPrice(),null,System.currentTimeMillis()))).toList();
             return CompletableFuture.allOf(activations.toArray(CompletableFuture[]::new));
         });
+    }
+
+    /** Retry projection/history completion only for known-paid operations; never inspect live debits here. */
+    public CompletableFuture<Void> recoverPendingOperations(){
+        return CompletableFuture.supplyAsync(()->{try{return operations.findPaidPendingRecovery();}catch(Exception e){throw new CompletionException(e);}},db.executor())
+                .thenCompose(pending->recoverPendingByPlayer(pending));
+    }
+
+    /** Player-join recovery uses the same per-UUID queue as purchases and renewals. */
+    public CompletableFuture<Void> recoverPendingOperations(UUID player){
+        return serialized(player,()->CompletableFuture.supplyAsync(()->{try{return operations.findPaidPendingRecovery(player);}catch(Exception e){throw new CompletionException(e);}},db.executor())
+                .thenCompose(pending->recoverOperationsInOrder(pending)));
+    }
+
+    /** Login reconciliation is one serialized action so checkout cannot overlap its final LP projection. */
+    public CompletableFuture<Void> recoverPendingAndReconcile(UUID player){
+        return serialized(player,()->CompletableFuture.supplyAsync(()->{try{return operations.findPaidPendingRecovery(player);}catch(Exception e){throw new CompletionException(e);}},db.executor())
+                .thenCompose(pending->recoverOperationsInOrder(pending)).thenCompose(ignored->reconcile(player)));
+    }
+
+    private CompletableFuture<Void> recoverPendingByPlayer(List<BillingOperation> pending){
+        Map<UUID,List<BillingOperation>> byPlayer=new LinkedHashMap<>();
+        for(BillingOperation operation:pending)byPlayer.computeIfAbsent(operation.playerId(),ignored->new ArrayList<>()).add(operation);
+        List<CompletableFuture<Void>> recoveries=new ArrayList<>();
+        byPlayer.forEach((player,operations)->recoveries.add(serialized(player,()->recoverOperationsInOrder(operations))));
+        return CompletableFuture.allOf(recoveries.toArray(CompletableFuture[]::new));
+    }
+
+    private CompletableFuture<Void> recoverOperationsInOrder(List<BillingOperation> pending){
+        CompletableFuture<Void> chain=CompletableFuture.completedFuture(null);
+        for(BillingOperation operation:pending)chain=chain.thenCompose(ignored->recoverPaidOperation(operation.operationId()));
+        return chain;
     }
 
     public CompletableFuture<Void> processExpiries(){
@@ -213,6 +327,16 @@ public final class SubscriptionService {
 
     private CompletableFuture<String> expireOrRenew(Subscription expired){
         if(!expired.autoRenew())return expire(expired,"EXPIRED",false);
+        return hasUnresolvedPaymentAsync(expired.playerId()).thenCompose(blocked->{
+            if(!blocked)return renewExpired(expired);
+            // The contract's wall-clock expiry remains authoritative. Reconcile now so
+            // its managed LuckPerms projection is removed, while retaining autoRenew for
+            // the next scheduler pass after staff resolves the other payment.
+            return reconcile(expired.playerId()).thenApply(v->"SHOP_PAYMENT_UNRESOLVED_RENEWAL_DEFERRED");
+        });
+    }
+
+    private CompletableFuture<String> renewExpired(Subscription expired){
         String productId=expired.nextProductId()==null?expired.productId():expired.nextProductId();
         ProductDefinition product=catalog.products().get(productId);
         if(product==null||!product.enabled())return expire(expired,"PRODUCT_REMOVED",true);
@@ -245,8 +369,10 @@ public final class SubscriptionService {
         BillingOperationState state=switch(result){case INSUFFICIENT_FUNDS->BillingOperationState.INSUFFICIENT_FUNDS;case PROVIDER_UNAVAILABLE,FAILED->BillingOperationState.FAILED;case AMBIGUOUS->BillingOperationState.AMBIGUOUS;case SUCCESS->throw new IllegalArgumentException();};
         SubscriptionStatus status=result==BillingResult.AMBIGUOUS?SubscriptionStatus.MANUAL_REVIEW:SubscriptionStatus.EXPIRED;
         Subscription ended=copy(old,status,old.periodStart(),old.periodEnd(),false,null,null,null,reason,System.currentTimeMillis());
-        return updateOperation(operation.operationId(),state,reason).thenCompose(v->saveSubscription(ended)).thenCompose(v->reconcile(old.playerId()))
-                .thenCompose(v->appendHistory(ended,"RENEWAL_FAILED",0,old.periodEnd(),old.periodEnd(),"operation="+operation.operationId()+";reason="+reason)).thenApply(v->reason);
+        return CompletableFuture.runAsync(()->{
+            try{operations.finishRenewalFailure(operation,state,ended,reason);}
+            catch(Exception error){throw new CompletionException(error);}
+        },db.executor()).thenCompose(v->reconcile(old.playerId())).thenApply(v->reason);
     }
 
     private CompletableFuture<String> expire(Subscription old,String reason,boolean record){
@@ -257,26 +383,53 @@ public final class SubscriptionService {
     private CompletableFuture<Void> appendHistory(Subscription s,String event,int amount,Long oldEnd,Long newEnd,String metadata){
         return CompletableFuture.runAsync(()->{try{history.append(s.playerId(),event,s.productId(),amount,oldEnd,newEnd,metadata,s.subscriptionId(),s.groupId(),s.productRevision(),s.billingProvider());}catch(Exception e){throw new CompletionException(e);}},db.executor());
     }
+    private CompletableFuture<Boolean> hasUnresolvedPaymentAsync(UUID player){
+        return CompletableFuture.supplyAsync(()->{try{return shopOrders.hasUnresolvedDebit(player)||operations.hasUnresolvedDebit(player);}catch(Exception e){throw new CompletionException(e);}},db.executor());
+    }
+    private static String normalizeResolutionEvidence(String raw){
+        if(raw==null)return null;
+        String normalized=raw.strip().replaceAll("[\\p{Cntrl}]"," ").replaceAll("\\s+"," ");
+        return normalized.isBlank()||normalized.length()>512?null:normalized;
+    }
     private CompletableFuture<Boolean> insertOperation(BillingOperation op){return CompletableFuture.supplyAsync(()->{try{return operations.insert(op);}catch(Exception e){throw new CompletionException(e);}},db.executor());}
     private CompletableFuture<Void> updateOperation(String id,BillingOperationState state,String error){return CompletableFuture.runAsync(()->{try{operations.transition(id,state,error);}catch(Exception e){throw new CompletionException(e);}},db.executor());}
     private CompletableFuture<Void> saveSubscription(Subscription subscription){return CompletableFuture.runAsync(()->{try{subscriptions.save(subscription);}catch(Exception e){throw new CompletionException(e);}},db.executor());}
 
     private CompletableFuture<BillingResult> debit(UUID player,BillingProvider billing,int amount,String operationId){
         CompletableFuture<BillingResult> result=new CompletableFuture<>();
-        billing.getBalance(player).whenComplete((balance,readError)->{
-            if(readError!=null){result.complete(BillingResult.PROVIDER_UNAVAILABLE);return;}
+        final CompletableFuture<Integer> balanceRequest;
+        try{balanceRequest=billing.getBalance(player);}catch(Throwable error){return CompletableFuture.completedFuture(BillingResult.PROVIDER_UNAVAILABLE);}
+        if(balanceRequest==null)return CompletableFuture.completedFuture(BillingResult.PROVIDER_UNAVAILABLE);
+        bounded(balanceRequest).whenComplete((balance,readError)->{
+            if(readError!=null||balance==null){result.complete(BillingResult.PROVIDER_UNAVAILABLE);return;}
             if(balance<amount){result.complete(BillingResult.INSUFFICIENT_FUNDS);return;}
-            billing.debit(player,amount,operationId).whenComplete((debitResult,debitError)->result.complete(debitError==null?debitResult:BillingResult.AMBIGUOUS));
+            final CompletableFuture<BillingResult> debitRequest;
+            try{debitRequest=billing.debit(player,amount,operationId);}catch(Throwable error){result.complete(BillingResult.AMBIGUOUS);return;}
+            if(debitRequest==null){result.complete(BillingResult.AMBIGUOUS);return;}
+            inFlightDebits.put(operationId,debitRequest);
+            debitRequest.whenComplete((ignored,error)->inFlightDebits.remove(operationId,debitRequest));
+            // A timeout only stops waiting here. It cannot cancel provider-side work; any
+            // late completion is ignored while the durable operation remains AMBIGUOUS.
+            bounded(debitRequest).whenComplete((debitResult,debitError)->result.complete(debitError==null&&debitResult!=null?debitResult:BillingResult.AMBIGUOUS));
         });
         return result;
     }
 
+    private <T> CompletableFuture<T> bounded(CompletableFuture<T> future){return future.thenApply(java.util.function.Function.identity()).orTimeout(billingTimeoutMillis,TimeUnit.MILLISECONDS);}
+
     private <T> CompletableFuture<T> serialized(UUID player,SupplierWithFuture<T> work){
         CompletableFuture<T> resultGate=new CompletableFuture<>();
         CompletableFuture<Void> tail=queues.compute(player,(id,previous)->{
-            CompletableFuture<Void> gate=previous==null?CompletableFuture.completedFuture(null):previous.handle((v,e)->null);
-            return gate.thenCompose(v->{try{return work.get().handle((value,error)->{if(error!=null)resultGate.completeExceptionally(error);else resultGate.complete(value);return (Void)null;});}
-                catch(Throwable error){resultGate.completeExceptionally(error);return CompletableFuture.completedFuture(null);}});
+            CompletableFuture<Void> prior=previous==null?CompletableFuture.completedFuture(null):previous.handle((v,e)->null);
+            CompletableFuture<Void> recoveryBarrier=billingRecoveryBarrier;
+            return prior.thenCompose(v->recoveryBarrier).thenCompose(v->{
+                try{return Objects.requireNonNull(work.get(),"Serialized action returned null");}
+                catch(Throwable error){return CompletableFuture.failedFuture(error);}
+            }).handle((value,error)->{
+                if(error==null)resultGate.complete(value);
+                else resultGate.completeExceptionally(unwrap(error));
+                return (Void)null;
+            });
         });
         tail.whenComplete((v,e)->queues.remove(player,tail));
         return resultGate;
@@ -284,39 +437,89 @@ public final class SubscriptionService {
     @FunctionalInterface private interface SupplierWithFuture<T>{CompletableFuture<T> get();}
 
     public CompletableFuture<Void> recoverOperations(){
+        synchronized(this){
+            if(operationRecovery!=null)return operationRecovery;
+            CompletableFuture<Void> attempt=recoverOperationsInternal();
+            operationRecovery=attempt;
+            attempt.whenComplete((ignored,error)->{
+                if(error!=null)synchronized(SubscriptionService.this){if(operationRecovery==attempt)operationRecovery=null;}
+            });
+            return attempt;
+        }
+    }
+
+    private CompletableFuture<Void> recoverOperationsInternal(){
         return CompletableFuture.supplyAsync(()->{try{return operations.findRecoverable();}catch(Exception e){throw new CompletionException(e);}},db.executor())
-                .thenCompose(pending->CompletableFuture.allOf(pending.stream().map(op->{
-                    if(op.state()==BillingOperationState.PREPARED)return updateOperation(op.operationId(),BillingOperationState.FAILED,"STARTUP_BEFORE_DEBIT");
-                    if(op.state()==BillingOperationState.DEBITTING)return updateOperation(op.operationId(),BillingOperationState.AMBIGUOUS,"DEBIT_RESULT_UNKNOWN_NO_RETRY");
-                    if(op.state()!=BillingOperationState.DEBITED&&op.state()!=BillingOperationState.SUBSCRIPTION_UPDATED&&op.state()!=BillingOperationState.ENTITLEMENT_PENDING)return CompletableFuture.completedFuture(null);
-                    return get(op.playerId(),op.groupId()==null?"homes":op.groupId()).thenCompose(saved->{
-                        String recoveredSubscriptionId=op.subscriptionId()!=null?op.subscriptionId():saved.filter(s->"RENEWAL".equals(op.operationType())).map(Subscription::subscriptionId).orElse("legacy-"+op.operationId());
-                        if(saved.isPresent()&&saved.get().subscriptionId().equals(recoveredSubscriptionId)
-                                &&(saved.get().activeAt(System.currentTimeMillis())||(saved.get().status()==SubscriptionStatus.PAID_PENDING_ENTITLEMENT&&saved.get().periodEnd()>System.currentTimeMillis())))
-                            return reconcile(op.playerId()).thenCompose(v->ensureOperationHistory(op,saved)).thenCompose(v->updateOperation(op.operationId(),BillingOperationState.COMPLETED,null));
-                        OperationSnapshot snapshot=parseOperationMetadata(op.metadata());
-                        if(snapshot==null){
-                            if("RENEWAL".equals(op.operationType())&&saved.isPresent()){
-                                try{String[] range=op.metadata().split(":");long start=Long.parseLong(range[0]),end=Long.parseLong(range[1]);Subscription previous=saved.get();
-                                    snapshot=new OperationSnapshot(start,end,previous.durationMillis(),true,previous.entitlementsSnapshot(),previous.termsSnapshot());
-                                }catch(RuntimeException missingRange){return updateOperation(op.operationId(),BillingOperationState.ENTITLEMENT_PENDING,"RECOVERY_RENEWAL_SNAPSHOT_MISSING");}
-                            }else if("legacy-v2".equals(op.productRevision())){
-                                ProductDefinition legacy=catalog.products().get(op.productId());
-                                if(legacy==null)return updateOperation(op.operationId(),BillingOperationState.ENTITLEMENT_PENDING,"RECOVERY_SNAPSHOT_MISSING");
-                                long start=op.createdAt(),end;
-                                try{end=Math.addExact(start,legacy.periodMillis());}catch(ArithmeticException invalid){return updateOperation(op.operationId(),BillingOperationState.ENTITLEMENT_PENDING,"RECOVERY_PERIOD_INVALID");}
-                                snapshot=new OperationSnapshot(start,end,legacy.periodMillis(),legacy.autoRenewAllowed()&&legacy.autoRenewDefault(),EntitlementSnapshotCodec.encode(legacy.entitlements()),legacy.termsSnapshot());
-                            }else return updateOperation(op.operationId(),BillingOperationState.ENTITLEMENT_PENDING,"RECOVERY_SNAPSHOT_MISSING");
-                        }
-                        OperationSnapshot accepted=snapshot;
-                        Subscription reconstructed=new Subscription(recoveredSubscriptionId,op.playerId(),op.groupId(),op.productId(),op.productRevision(),op.billingProvider(),op.amount(),accepted.duration(),accepted.entitlements(),accepted.terms(),
-                                SubscriptionStatus.PAID_PENDING_ENTITLEMENT,accepted.start(),accepted.end(),accepted.autoRenew(),null,null,null,termsVersion,null,op.createdAt(),System.currentTimeMillis());
-                        return saveSubscription(reconstructed).thenCompose(v->reconcile(op.playerId())).thenCompose(v->ensureOperationHistory(op,Optional.of(reconstructed))).thenCompose(v->updateOperation(op.operationId(),BillingOperationState.COMPLETED,null));
-                    });
-                }).toArray(CompletableFuture[]::new)))
+                .thenCompose(pending->recoverStartupOperationsInOrder(pending))
                 .thenCompose(ignored->CompletableFuture.supplyAsync(()->{try{return operations.findCompletedWithMetadata();}catch(Exception e){throw new CompletionException(e);}},db.executor()))
                 .thenCompose(completed->CompletableFuture.allOf(completed.stream().map(op->get(op.playerId(),op.groupId())
                         .thenCompose(saved->ensureOperationHistory(op,saved))).toArray(CompletableFuture[]::new)));
+    }
+
+    private CompletableFuture<Void> recoverStartupOperationsInOrder(List<BillingOperation> pending){
+        Map<UUID,List<BillingOperation>> byPlayer=new LinkedHashMap<>();
+        for(BillingOperation operation:pending)byPlayer.computeIfAbsent(operation.playerId(),ignored->new ArrayList<>()).add(operation);
+        List<CompletableFuture<Void>> recoveries=new ArrayList<>();
+        byPlayer.values().forEach(operations->{
+            CompletableFuture<Void> chain=CompletableFuture.completedFuture(null);
+            for(BillingOperation operation:operations)chain=chain.thenCompose(ignored->recoverStartupOperation(operation));
+            recoveries.add(chain);
+        });
+        return CompletableFuture.allOf(recoveries.toArray(CompletableFuture[]::new));
+    }
+
+    private CompletableFuture<Void> recoverStartupOperation(BillingOperation operation){
+        if(operation.state()==BillingOperationState.PREPARED)return updateOperation(operation.operationId(),BillingOperationState.FAILED,"STARTUP_BEFORE_DEBIT");
+        if(operation.state()==BillingOperationState.DEBITTING)return updateOperation(operation.operationId(),BillingOperationState.AMBIGUOUS,"DEBIT_RESULT_UNKNOWN_NO_RETRY");
+        if(operation.state()==BillingOperationState.DEBITED||operation.state()==BillingOperationState.SUBSCRIPTION_UPDATED
+                ||operation.state()==BillingOperationState.ENTITLEMENT_PENDING)return recoverPaidOperation(operation.operationId());
+        return CompletableFuture.completedFuture(null);
+    }
+
+    private CompletableFuture<Void> recoverPaidOperation(String operationId){
+        return CompletableFuture.supplyAsync(()->{try{return operations.get(operationId).orElse(null);}catch(Exception e){throw new CompletionException(e);}},db.executor())
+                .thenCompose(operation->{
+                    if(operation==null) return CompletableFuture.failedFuture(new IllegalArgumentException("Billing operation not found: "+operationId));
+                    if(operation.state()!=BillingOperationState.DEBITED&&operation.state()!=BillingOperationState.SUBSCRIPTION_UPDATED
+                            &&operation.state()!=BillingOperationState.ENTITLEMENT_PENDING)return CompletableFuture.completedFuture(null);
+                    return recoverPaidOperation(operation);
+                });
+    }
+
+    private CompletableFuture<Void> recoverPaidOperation(BillingOperation operation){
+        return get(operation.playerId(),operation.groupId()==null?"homes":operation.groupId()).thenCompose(saved->{
+            String recoveredSubscriptionId=operation.subscriptionId()!=null?operation.subscriptionId():saved.filter(s->"RENEWAL".equals(operation.operationType())).map(Subscription::subscriptionId).orElse("legacy-"+operation.operationId());
+            // A staff expiry may be applied after a debit was durably recorded but before
+            // entitlement projection finished. The matching row proves the paid contract
+            // was already persisted; recovery must finish its ledger without recreating it.
+            if(saved.isPresent()&&saved.get().subscriptionId().equals(recoveredSubscriptionId)
+                    &&saved.get().status()==SubscriptionStatus.EXPIRED)
+                return reconcile(operation.playerId()).thenCompose(v->ensureOperationHistory(operation,saved))
+                        .thenCompose(v->updateOperation(operation.operationId(),BillingOperationState.COMPLETED,null));
+            if(saved.isPresent()&&saved.get().subscriptionId().equals(recoveredSubscriptionId)
+                    &&(saved.get().activeAt(System.currentTimeMillis())||(saved.get().status()==SubscriptionStatus.PAID_PENDING_ENTITLEMENT&&saved.get().periodEnd()>System.currentTimeMillis())))
+                return reconcile(operation.playerId()).thenCompose(v->ensureOperationHistory(operation,saved)).thenCompose(v->updateOperation(operation.operationId(),BillingOperationState.COMPLETED,null));
+            OperationSnapshot snapshot=parseOperationMetadata(operation.metadata());
+            if(snapshot==null){
+                if("RENEWAL".equals(operation.operationType())&&saved.isPresent()){
+                    try{String[] range=operation.metadata().split(":");long start=Long.parseLong(range[0]),end=Long.parseLong(range[1]);Subscription previous=saved.get();
+                        snapshot=new OperationSnapshot(start,end,previous.durationMillis(),true,previous.entitlementsSnapshot(),previous.termsSnapshot());
+                    }catch(RuntimeException missingRange){return updateOperation(operation.operationId(),BillingOperationState.ENTITLEMENT_PENDING,"RECOVERY_RENEWAL_SNAPSHOT_MISSING");}
+                }else if("legacy-v2".equals(operation.productRevision())){
+                    ProductDefinition legacy=catalog.products().get(operation.productId());
+                    if(legacy==null)return updateOperation(operation.operationId(),BillingOperationState.ENTITLEMENT_PENDING,"RECOVERY_SNAPSHOT_MISSING");
+                    long start=operation.createdAt(),end;
+                    try{end=Math.addExact(start,legacy.periodMillis());}catch(ArithmeticException invalid){return updateOperation(operation.operationId(),BillingOperationState.ENTITLEMENT_PENDING,"RECOVERY_PERIOD_INVALID");}
+                    snapshot=new OperationSnapshot(start,end,legacy.periodMillis(),legacy.autoRenewAllowed()&&legacy.autoRenewDefault(),EntitlementSnapshotCodec.encode(legacy.entitlements()),legacy.termsSnapshot());
+                }else return updateOperation(operation.operationId(),BillingOperationState.ENTITLEMENT_PENDING,"RECOVERY_SNAPSHOT_MISSING");
+            }
+            OperationSnapshot accepted=snapshot;
+            boolean termElapsed=accepted.end()<=System.currentTimeMillis();
+            Subscription reconstructed=new Subscription(recoveredSubscriptionId,operation.playerId(),operation.groupId(),operation.productId(),operation.productRevision(),operation.billingProvider(),operation.amount(),accepted.duration(),accepted.entitlements(),accepted.terms(),
+                    termElapsed?SubscriptionStatus.EXPIRED:SubscriptionStatus.PAID_PENDING_ENTITLEMENT,accepted.start(),accepted.end(),accepted.autoRenew()&&!termElapsed,null,null,null,termsVersion,
+                    termElapsed?"PAID_TERM_ELAPSED_BEFORE_RECOVERY":null,operation.createdAt(),System.currentTimeMillis());
+            return saveSubscription(reconstructed).thenCompose(v->reconcile(operation.playerId())).thenCompose(v->ensureOperationHistory(operation,Optional.of(reconstructed))).thenCompose(v->updateOperation(operation.operationId(),BillingOperationState.COMPLETED,null));
+        });
     }
 
     private CompletableFuture<Void> ensureOperationHistory(BillingOperation operation,Optional<Subscription> current){
@@ -345,6 +548,10 @@ public final class SubscriptionService {
     private static String operationMetadata(long start,long end,long duration,boolean auto,String entitlements,String terms){
         Base64.Encoder encoder=Base64.getUrlEncoder().withoutPadding();
         return start+"|"+end+"|"+duration+"|"+auto+"|"+encoder.encodeToString(entitlements.getBytes(StandardCharsets.UTF_8))+"|"+encoder.encodeToString(terms.getBytes(StandardCharsets.UTF_8));
+    }
+    private static Throwable unwrap(Throwable error){
+        while((error instanceof CompletionException||error instanceof ExecutionException)&&error.getCause()!=null)error=error.getCause();
+        return error;
     }
     private static OperationSnapshot parseOperationMetadata(String metadata){
         try{String[] p=metadata.split("\\|",-1);Base64.Decoder d=Base64.getUrlDecoder();return new OperationSnapshot(Long.parseLong(p[0]),Long.parseLong(p[1]),Long.parseLong(p[2]),Boolean.parseBoolean(p[3]),new String(d.decode(p[4]),StandardCharsets.UTF_8),new String(d.decode(p[5]),StandardCharsets.UTF_8));}catch(RuntimeException invalid){return null;}

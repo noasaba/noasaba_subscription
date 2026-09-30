@@ -1,18 +1,22 @@
 # Operations
 
-**noasaba / nanosize** · noasaba_subscription 0.4.0
+**noasaba / nanosize** · noasaba_subscription 0.7.5
 
 ## Startup dependencies and data
 
-`plugin.yml` hard-depends on `HuskHomes`, `LuckPerms`, and `VotingPlugin`; PlaceholderAPI is optional. The SQLite database at `plugins/NoasabaSubscription/subscriptions.db` is authoritative. Schema 1/2 upgrades to schema 3 transactionally. Before an upgrade the plugin makes a SQLite `VACUUM INTO` copy under `plugins/NoasabaSubscription/backups/`; startup stops if that backup fails. Keep normal server-level backups too.
+`plugin.yml` hard-depends on `HuskHomes`, `LuckPerms`, and `VotingPlugin`; PlaceholderAPI and Vault are optional. The SQLite database at `plugins/NoasabaSubscription/subscriptions.db` is authoritative. Older schemas upgrade transactionally through schema 6. Before an upgrade the plugin makes a SQLite `VACUUM INTO` copy under `plugins/NoasabaSubscription/backups/`; startup stops if that backup fails. Keep normal server-level backups too. Schema 6 adds exact decimal order-price text storage while retaining the old integer column for compatibility. Shop order events are append-only and record system transitions plus the actor, prior state, outcome, reason, and time for manual staff resolutions.
 
 `products.yml` is parsed once at startup and on `/sub reload`. The new immutable snapshot is installed only after root YAML parsing succeeds. A malformed individual product is excluded and logged with a warning; other valid products remain available. An invalid root file leaves the previous snapshot installed during reload.
 
+`shop.yml` and `shop-items.yml` are a separate one-time goods catalog, reloaded with `/shop admin reload`. Orders snapshot the versioned ItemStack payload, provider, amount, and product revision in SQLite. Paper servers use Paper's raw NBT item codec when available; Bukkit/Spigot falls back to YAML serialization. `DEBITTING` and `DELIVERING` are external-side-effect windows: after restart they move to `MANUAL_REVIEW` and are never replayed automatically. `DELIVERY_PENDING` means no inventory insertion was attempted; it remains pending and is offered to the player on join or with `/shop claim`, even when it is older than the recent-history view. Before completing delivery the plugin calls Bukkit `Player.saveData()` after inventory insertion. This reduces the player-data persistence gap but does not make that save atomic with SQLite. VotingPlugin does not record the local order ID; for an ambiguous payment, compare the player, amount, time, balance and provider records instead of looking up that order ID in VotingPlugin.
+
 ## Vote Point safety
 
-The VotingPlugin adapter invokes its synchronous API on the Bukkit main thread. The subscription database work is asynchronous. Purchase and renewal operations are persisted before the debit call. `DEBITTING` after a crash means the result is ambiguous: the plugin marks it for review and never automatically retries the debit. The API has no provider transaction ID or atomic compare-and-debit operation.
+The VotingPlugin adapter invokes its synchronous API on the Bukkit main thread. Vault Economy calls for the one-time shop are also dispatched to the Bukkit main thread because Vault has synchronous methods and no general provider thread-safety contract; a slow Vault Economy backend, including Jecon if it is the provider, may delay a tick. The subscription database work is asynchronous, as is LuckPerms storage. Purchase and renewal operations are persisted before the debit call. `DEBITTING` after a crash means the result is ambiguous: the plugin marks it for review and never automatically retries the debit. The API has no provider transaction ID or atomic compare-and-debit operation.
 
 Purchase and scheduler work are serialized per player UUID inside this JVM, and repeated expiry work re-reads the current subscription before charging. The gateway also serializes this plugin's provider calls per UUID. Other plugins can still change balances between a balance read and debit, and JVM locks do not coordinate multiple servers. Do not run two subscription servers against a shared VotingPlugin database without a distributed lock or an atomic provider debit API.
+
+Both shop and subscription billing calls have a 15-second wait limit. A balance lookup timeout is recorded as a no-debit failure. A debit timeout is recorded as ambiguous; the provider future is not canceled, and its late result is ignored. While that same-process provider request is still running, the plugin refuses manual resolution because a later debit could otherwise execute after a `not-charged` decision. Wait for the request to settle; if it never settles, restart the server and then resolve only after checking provider records and recording evidence. All further Vote Point purchases for that UUID remain blocked until the shop order is manually resolved or subscription-side provider evidence is handled. Do not clear its hold by editing SQLite.
 
 ## LuckPerms projection
 
@@ -22,7 +26,7 @@ Home data and privacy are owned by HuskHomes. This plugin never edits HuskHomes 
 
 ## Monitoring and recovery
 
-Use `/sub admin status` and `/sub admin doctor` for a non-destructive summary. `/sub admin reconcile <player>` reapplies the SQLite entitlement projection. Operation recovery runs at startup. Never manually change operation states or balances to “retry” an ambiguous debit. Compare the operation UUID, SQLite history, and VotingPlugin's own records before any manual support action.
+Use `/sub admin status` and `/sub admin doctor` for a non-destructive summary. `/sub admin reconcile <player>` reapplies the SQLite entitlement projection. Operation recovery runs at startup and retries every 60 seconds while transient database or LuckPerms failures keep paid actions gated. Never manually change operation states or balances to “retry” an ambiguous debit. After matching an operation against VotingPlugin records using the player, amount, and time, an administrator can resolve it with `/sub admin resolve-payment <operation-id> not-charged <evidence>` or `charged <evidence>`. The resolution is compare-and-set from `AMBIGUOUS` and its decision, actor, and concise evidence are written to subscription history in the same SQLite transaction. `charged` enters the durable paid-recovery path; `not-charged` expires a matching `MANUAL_REVIEW` contract and reprojects entitlements. The command requires 1–512 printable evidence characters; it does not query VotingPlugin transaction history because VotingPlugin exposes no local operation-ID lookup.
 
 ## API and placeholders
 

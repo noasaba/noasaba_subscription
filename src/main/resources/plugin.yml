@@ -3,10 +3,10 @@ version: ${version}
 main: com.noasaba.subscription.SubscriptionPlugin
 api-version: '26.2'
 author: nanosize
-description: 'noasaba / nanosize — catalog-driven subscription engine'
+description: 'noasaba / nanosize — subscriptions and durable goods shop'
 website: https://noasaba.com
 depend: [HuskHomes, LuckPerms, VotingPlugin]
-softdepend: [PlaceholderAPI]
+softdepend: [PlaceholderAPI, Vault]
 commands:
   sub:
     description: Browse subscription products and manage contracts
@@ -14,6 +14,9 @@ commands:
   homesub:
     description: Compatibility alias for /sub
     usage: /homesub [status|homes [Home名]|auto|renew|admin]
+  shop:
+    description: Browse and purchase one-time goods
+    usage: /shop [history|claim|search <item name>|admin edit]
 permissions:
   noasaba.subscription.admin:
     default: op

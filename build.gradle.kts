@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "com.noasaba"
-version = "0.4.0"
+version = "0.7.5"
 
 repositories {
     mavenCentral()
