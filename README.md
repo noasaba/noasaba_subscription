@@ -12,6 +12,8 @@ SQLite is the subscription source of truth and keeps an append-only order event 
 
 Commands and permissions are listed in [command.md](command.md). Deployment, migration, backup, and payment recovery notes are in [docs/operations.md](docs/operations.md).
 
+The proposed priorities and longer-term direction are in [docs/roadmap.md](docs/roadmap.md).
+
 Other plugins can retrieve the public `SubscriptionApi` through Bukkit's `ServicesManager`. The immutable DTOs and usage example are documented in `docs/products.md`.
 
 The subscription shop shows each product's term, currency-specific price and balance, entitlement, and current group contract before checkout. The confirmation view distinguishes a new charge from a product change scheduled for the next renewal. Players can review every contract, expiry, scheduled product, and automatic-renewal setting in the contract screen. Menus use protected, catalog-bound inventories so reloads cannot silently charge a stale displayed price.
