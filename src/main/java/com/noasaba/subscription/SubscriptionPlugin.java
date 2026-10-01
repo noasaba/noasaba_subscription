@@ -11,6 +11,7 @@ import com.noasaba.subscription.catalog.ProductCatalogLoader;
 import com.noasaba.subscription.catalog.ProductCatalogManager;
 import com.noasaba.subscription.billing.BillingProvider;
 import com.noasaba.subscription.billing.VotingPluginBillingProvider;
+import com.noasaba.subscription.billing.VaultSubscriptionBillingProvider;
 import com.noasaba.subscription.domain.SubscriptionPlan;
 import com.noasaba.subscription.integration.LuckPermsEntitlements;
 import com.noasaba.subscription.integration.HomeAccessController;
@@ -74,7 +75,7 @@ public final class SubscriptionPlugin extends JavaPlugin implements Listener {
         saveResourceIfMissing("products.yml"); saveResourceIfMissing("messages.yml");
         try{messages.load(new java.io.File(getDataFolder(),"messages.yml"));}catch(Exception invalid){getLogger().warning("Could not parse messages.yml; using built-in messages: "+invalid.getMessage());messages=new YamlConfiguration();}
         var registry=com.noasaba.subscription.entitlement.EntitlementRegistry.builtIns();
-        catalogLoader=new ProductCatalogLoader(Set.of("votingplugin"),registry.types());catalogManager=new ProductCatalogManager(catalogLoader);
+        catalogLoader=new ProductCatalogLoader(Set.of("votingplugin","vault"),registry.types());catalogManager=new ProductCatalogManager(catalogLoader);
         try{ProductCatalog loaded=catalogManager.reload(new java.io.File(getDataFolder(),"products.yml"));loaded.warnings().forEach(getLogger()::warning);getLogger().info("Loaded "+loaded.products().size()+" products");}
         catch(Exception invalid){getLogger().severe("Could not load products.yml; no purchases available: "+invalid.getMessage());catalogManager.install(ProductCatalog.empty());}
         rebuildService(voteGateway);
@@ -129,7 +130,9 @@ public final class SubscriptionPlugin extends JavaPlugin implements Listener {
     private VotePointGateway voteGateway;
     private void rebuildService(VotePointGateway gateway){
         voteGateway=gateway;
-        Map<String,BillingProvider> providers=Map.of("votingplugin",new VotingPluginBillingProvider(gateway==null?new com.noasaba.subscription.integration.UnavailableVotePointGateway():gateway));
+        Map<String,BillingProvider> providers=new LinkedHashMap<>();
+        providers.put("votingplugin",new VotingPluginBillingProvider(gateway==null?new com.noasaba.subscription.integration.UnavailableVotePointGateway():gateway));
+        providers.put("vault",new VaultSubscriptionBillingProvider(this));
         service=new SubscriptionService(database,providers,luckPerms==null?new com.noasaba.subscription.integration.UnavailableEntitlementGateway():new LuckPermsEntitlements(luckPerms),catalogManager.current(),getConfig().getInt("terms-version",1));
         api=new SubscriptionApiProvider(service);
     }
@@ -157,6 +160,9 @@ public final class SubscriptionPlugin extends JavaPlugin implements Listener {
     private void refreshView(UUID id){ service.get(id).thenAccept(o -> viewCache.put(id,o)).exceptionally(e -> null); }
     public void refreshPlaceholderView(UUID id){refreshView(id);}
     public java.util.concurrent.CompletableFuture<Integer> votePoints(UUID id){return service.voteBalance(id);}
+    public java.util.concurrent.CompletableFuture<Integer> billingBalance(UUID id,String provider){return service.getBalance(id,provider);}
+    public String billingAmount(String provider,int amount){return service.formatAmount(provider,amount);}
+    public String billingCurrencyName(String provider){return switch(provider){case "vault"->"Jecon残高";case "votingplugin"->"Vote Point";default->provider;};}
     public void deliverShopOrder(Player player,String orderId){
         shopService.get(orderId).whenComplete((order,error)->Bukkit.getScheduler().runTask(this,()->{
             if(error!=null||!player.isOnline()||!player.getUniqueId().equals(order.playerId()))return;

@@ -66,7 +66,8 @@ public final class SubscriptionGui implements Listener {
         holder.inventory = inventory;
         decorate(inventory, PAGE_SIZE_SLOTS);
         renderProducts(inventory, holder, products, List.of(), false);
-        put(inventory, 4, Material.GOLD_INGOT, GOLD + "Vote Point残高", List.of(GRAY + "残高を確認しています…"));
+        String pageProvider = singleProvider(products);
+        put(inventory, 4, Material.GOLD_INGOT, GOLD + (pageProvider == null ? "商品ごとの支払い通貨" : plugin.billingCurrencyName(pageProvider)), List.of(GRAY + "残高を確認しています…"));
         put(inventory, 49, Material.BOOK, GOLD + "契約状況", List.of(GRAY + "現在の契約と期限をチャットに表示"));
         put(inventory, 50, Material.PAPER, GOLD + "使い方", homePlansOnly ? List.of(
                 GRAY + "Home上限は基本枠を含む合計数です",
@@ -90,10 +91,10 @@ public final class SubscriptionGui implements Listener {
                     holder.inventory.setItem(49, statusItem(error == null));
                     renderProducts(holder.inventory, holder, products, holder.subscriptions, holder.subscriptionsLoaded);
                 }));
-        plugin.votePoints(player.getUniqueId()).whenComplete((balance, error) ->
+        if (pageProvider != null) plugin.billingBalance(player.getUniqueId(), pageProvider).whenComplete((balance, error) ->
                 Bukkit.getScheduler().runTask(plugin, () -> {
                     if (!isViewing(player, holder)) return;
-                    holder.inventory.setItem(4, balanceItem(balance, error));
+                    holder.inventory.setItem(4, balanceItem(pageProvider, balance, error));
                 }));
     }
 
@@ -119,7 +120,7 @@ public final class SubscriptionGui implements Listener {
         Inventory inventory = Bukkit.createInventory(holder, PAGE_SIZE_SLOTS, "契約状況・更新設定");
         holder.inventory = inventory;
         decorate(inventory, PAGE_SIZE_SLOTS);
-        put(inventory, 4, Material.GOLD_INGOT, GOLD + "Vote Point", List.of(GRAY + "残高を取得しています…"));
+        put(inventory, 4, Material.GOLD_INGOT, GOLD + "契約状況", List.of(GRAY + "通貨残高は購入時に商品ごとに表示します"));
         String returnLabel = homePlansFromShop.contains(player.getUniqueId()) ? "Homeプランへ戻る"
                 : enteredFromShop.contains(player.getUniqueId()) ? "現物商品へ戻る" : "契約商品へ戻る";
         put(inventory, 49, Material.ARROW, GREEN + returnLabel, List.of(GRAY + "商品を探す"));
@@ -138,10 +139,6 @@ public final class SubscriptionGui implements Listener {
                     } else {
                         renderContracts(inventory, holder);
                     }
-                }));
-        plugin.votePoints(player.getUniqueId()).whenComplete((balance, error) ->
-                Bukkit.getScheduler().runTask(plugin, () -> {
-                    if (isViewing(player, holder)) inventory.setItem(4, balanceItem(balance, error));
                 }));
     }
 
@@ -178,7 +175,7 @@ public final class SubscriptionGui implements Listener {
         if (subscription.nextProductId() != null) {
             lore.add(ChatColor.YELLOW + "次回予定: " + displayName(subscription.nextProductId()));
             if (subscription.nextPrice() != null)
-                lore.add(GRAY + "次回価格: " + subscription.nextPrice() + " Vote Point");
+                lore.add(GRAY + "次回価格: " + plugin.billingAmount(subscription.billingProvider(), subscription.nextPrice()));
         }
         if (active && (subscription.autoRenew() || (product != null && product.autoRenewAllowed()))) {
             lore.add(" ");
@@ -207,9 +204,9 @@ public final class SubscriptionGui implements Listener {
             if (product == null || !product.autoRenewAllowed()) {
                 lore.add(ChatColor.RED + "この商品では自動更新を有効にできません");
             } else {
-                lore.add(GOLD + "次回請求  " + ChatColor.WHITE + product.price() + " Vote Point");
+                lore.add(GOLD + "次回請求  " + ChatColor.WHITE + price(product));
                 lore.add(GRAY + "請求は現在の契約期限に行われます");
-                lore.add(GRAY + "設定後すぐにVote Pointは消費されません");
+                lore.add(GRAY + "設定後すぐに料金は請求されません");
             }
         } else {
             lore.add(GRAY + "期限までは特典を利用できます");
@@ -266,6 +263,7 @@ public final class SubscriptionGui implements Listener {
         if (!lore.isEmpty()) lore.add(" ");
         if (product.groupId().equals("homes")) lore.addAll(entitlementLines(product.entitlements()));
         lore.add(GOLD + "期間  " + ChatColor.WHITE + formatPeriod(product.periodMillis()));
+        lore.add(GOLD + "支払い  " + ChatColor.WHITE + plugin.billingCurrencyName(product.billingProvider()));
         lore.add(GOLD + "価格  " + ChatColor.WHITE + price(product));
         lore.add(GOLD + "自動更新の初期設定  " + ChatColor.WHITE
                 + (product.autoRenewAllowed() ? (product.autoRenewDefault() ? "ON" : "OFF") : "利用不可"));
@@ -314,7 +312,7 @@ public final class SubscriptionGui implements Listener {
             renderConfirmation(inventory, holder, holder.balance, holder.balanceLoaded,
                     holder.subscription, holder.subscriptionLoaded);
         }));
-        plugin.votePoints(player.getUniqueId()).whenComplete((balance, error) -> Bukkit.getScheduler().runTask(plugin, () -> {
+        plugin.billingBalance(player.getUniqueId(), product.billingProvider()).whenComplete((balance, error) -> Bukkit.getScheduler().runTask(plugin, () -> {
             if (!isViewing(player, holder)) return;
             holder.balanceLoaded = true;
             holder.balance = error == null ? balance : null;
@@ -334,8 +332,8 @@ public final class SubscriptionGui implements Listener {
         inventory.setItem(13, item(material(product.material()), product.displayName(), productLore));
 
         inventory.setItem(4, balanceLoaded
-                ? balanceItem(balance, balance == null ? new IllegalStateException("unavailable") : null)
-                : item(Material.GOLD_INGOT, GOLD + "Vote Point残高", List.of(GRAY + "残高を確認しています…")));
+                ? balanceItem(product.billingProvider(), balance, balance == null ? new IllegalStateException("unavailable") : null)
+                : item(Material.GOLD_INGOT, GOLD + plugin.billingCurrencyName(product.billingProvider()), List.of(GRAY + "残高を確認しています…")));
 
         List<String> termLore = new ArrayList<>();
         termLore.add(GOLD + "契約期間  " + ChatColor.WHITE + formatPeriod(product.periodMillis()));
@@ -385,24 +383,24 @@ public final class SubscriptionGui implements Listener {
             if (product.id().equals(subscription.nextProductId())
                     && product.revision().equals(subscription.nextProductRevision())) {
                 return item(Material.YELLOW_STAINED_GLASS_PANE, ChatColor.YELLOW + "次回契約に予約済み", List.of(
-                        GRAY + "現在の契約期限後に切り替わります", GRAY + "今はVote Pointを消費しません"));
+                    GRAY + "現在の契約期限後に切り替わります", GRAY + "今は請求されません"));
             }
             return item(Material.YELLOW_CONCRETE, ChatColor.YELLOW + "次回契約に予約", List.of(
-                    GRAY + "現在の契約期限後に切り替わります", GRAY + "今はVote Pointを消費しません",
+                    GRAY + "現在の契約期限後に切り替わります", GRAY + "今は請求されません",
                     GOLD + "次回価格  " + ChatColor.WHITE + price(product), GRAY + "クリックして予約"));
         }
         if (!balanceLoaded)
-            return item(Material.GRAY_DYE, GRAY + "残高確認中…", List.of(GRAY + "Vote Point残高の取得後に購入できます"));
+            return item(Material.GRAY_DYE, GRAY + "残高確認中…", List.of(GRAY + plugin.billingCurrencyName(product.billingProvider()) + "の取得後に購入できます"));
         if (balance == null)
-            return item(Material.BARRIER, ChatColor.RED + "決済を確認できません", List.of(GRAY + "Vote Pointを取得できませんでした"));
+            return item(Material.BARRIER, ChatColor.RED + "決済を確認できません", List.of(GRAY + plugin.billingCurrencyName(product.billingProvider()) + "を取得できませんでした"));
         if (balance < product.price())
             return item(Material.RED_STAINED_GLASS_PANE, ChatColor.RED + "ポイント不足", List.of(
                     GOLD + "必要  " + ChatColor.WHITE + price(product),
-                    GOLD + "残高  " + ChatColor.WHITE + balance + " Vote Point",
-                    GRAY + "Vote Pointを追加してからお試しください"));
+                    GOLD + "残高  " + ChatColor.WHITE + plugin.billingAmount(product.billingProvider(), balance),
+                    GRAY + "残高を追加してからお試しください"));
         return item(Material.LIME_CONCRETE, GREEN + "購入する", List.of(
                 GOLD + "今回の請求  " + ChatColor.WHITE + price(product),
-                GOLD + "購入後の残高  " + ChatColor.WHITE + (balance - product.price()) + " Vote Point",
+                GOLD + "購入後の残高  " + ChatColor.WHITE + plugin.billingAmount(product.billingProvider(), balance - product.price()),
                 GRAY + "クリックで購入を確定します"));
     }
 
@@ -519,16 +517,16 @@ public final class SubscriptionGui implements Listener {
             return;
         }
         if (!hasActiveSubscription && !holder.balanceLoaded) {
-            player.sendMessage(ChatColor.YELLOW + "Vote Point残高を確認中です。少し待ってからお試しください。");
+            player.sendMessage(ChatColor.YELLOW + "支払い残高を確認中です。少し待ってからお試しください。");
             return;
         }
         if (!hasActiveSubscription && holder.balance == null) {
-            player.sendMessage(ChatColor.RED + "Vote Point残高を取得できないため購入を開始できません。");
+            player.sendMessage(ChatColor.RED + "支払い残高を取得できないため購入を開始できません。");
             return;
         }
         if (!hasActiveSubscription && holder.balance < current.price()) {
-            player.sendMessage(ChatColor.RED + "Vote Pointが不足しています。必要: " + current.price()
-                    + " / 残高: " + holder.balance + "。ポイントは消費されていません。");
+            player.sendMessage(ChatColor.RED + "残高が不足しています。必要: " + price(current)
+                    + " / 残高: " + plugin.billingAmount(current.billingProvider(),holder.balance) + "。残高は消費されていません。");
             return;
         }
 
@@ -571,10 +569,10 @@ public final class SubscriptionGui implements Listener {
         return item(Material.BOOK, GOLD + "契約管理", List.of(GRAY + "期限と自動更新を確認・変更"));
     }
 
-    private ItemStack balanceItem(Integer balance, Throwable error) {
+    private ItemStack balanceItem(String provider, Integer balance, Throwable error) {
         if (error != null || balance == null)
-            return item(Material.GOLD_INGOT, GOLD + "Vote Point残高", List.of(ChatColor.RED + "残高を取得できません"));
-        return item(Material.GOLD_INGOT, GOLD + "Vote Point残高", List.of(GREEN + balance.toString() + " pt",
+            return item(Material.GOLD_INGOT, GOLD + plugin.billingCurrencyName(provider), List.of(ChatColor.RED + "残高を取得できません"));
+        return item(Material.GOLD_INGOT, GOLD + plugin.billingCurrencyName(provider), List.of(GREEN + plugin.billingAmount(provider,balance),
                 GRAY + "商品の価格と購入後の残高を確認してください"));
     }
 
@@ -641,8 +639,13 @@ public final class SubscriptionGui implements Listener {
         return material == null ? Material.PAPER : material;
     }
 
-    private static String price(ProductDefinition product) {
-        return product.price() > 0 ? product.price() + " Vote Point" : "価格未設定";
+    private String price(ProductDefinition product) {
+        return product.price() > 0 ? plugin.billingAmount(product.billingProvider(), product.price()) : "価格未設定";
+    }
+
+    private static String singleProvider(List<ProductDefinition> products) {
+        Set<String> providers = products.stream().map(ProductDefinition::billingProvider).collect(java.util.stream.Collectors.toSet());
+        return providers.size() == 1 ? providers.iterator().next() : null;
     }
 
     private static String formatPeriod(long millis) {

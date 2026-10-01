@@ -12,7 +12,7 @@
 | `/sub homes <Home名>` | none | Selects a Home for access management |
 | `/sub reload` | `noasaba.subscription.reload` | Atomically reloads `products.yml` without replacing the service or its locks |
 | `/sub admin status` | `noasaba.subscription.admin` | Shows schema, catalog, and contract summary |
-| `/sub admin plans` | `noasaba.subscription.admin` | Opens the typed Home/PublicHome plan editor; creates unpublished drafts, edits total Home cap, PublicHome cap, Vote Point price, duration, name, and auto-renew default, then confirms publication |
+| `/sub admin plans` | `noasaba.subscription.admin` | Opens the typed Home/PublicHome plan editor; creates unpublished drafts, edits total Home cap, PublicHome cap, configured provider price (Vault Economy or Vote Points), duration, name, and auto-renew default, then confirms publication |
 | `/sub admin doctor` | `noasaba.subscription.admin` | Checks dependency, catalog, billing, database, and operation recovery status |
 | `/sub admin inspect <player>` | `noasaba.subscription.admin` | Reads subscription state for a player |
 | `/sub admin reconcile <player>` | `noasaba.subscription.admin` | Reprojects subscription entitlements |

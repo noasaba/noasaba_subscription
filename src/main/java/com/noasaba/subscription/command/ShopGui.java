@@ -56,10 +56,10 @@ public final class ShopGui implements Listener {
         if(page+1<pages)inv.setItem(53,icon(Material.ARROW,ChatColor.GREEN+"次のカテゴリ",List.of()));
         inv.setItem(49,icon(Material.BOOK,ChatColor.GOLD+"購入履歴",List.of(ChatColor.GRAY+"クリックして履歴を表示")));
         inv.setItem(51,icon(Material.COMPASS,ChatColor.AQUA+"商品を検索",List.of(ChatColor.GRAY+"商品名・カテゴリ・説明から検索")));
-        inv.setItem(47,icon(Material.ENDER_CHEST,ChatColor.AQUA+"HOME枠を増やす",List.of(
-                ChatColor.GRAY+"Home枠・公開権の期間契約を見る",
+        inv.setItem(47,icon(Material.ENDER_CHEST,ChatColor.AQUA+"Home・PublicHomeを契約",List.of(
+                ChatColor.GRAY+"Home枠や公開権の期間プランを選ぶ",
                 ChatColor.GRAY+"例: 通常2枠なら、合計3枠の契約で+1枠",
-                ChatColor.GRAY+"Homeの場所やデータは削除されません")));
+                ChatColor.GRAY+"価格とJecon残高を確認して購入")));
         inv.setItem(4,icon(Material.GOLD_INGOT,ChatColor.GOLD+"支払い方法",List.of(ChatColor.GRAY+"通貨は商品ごとに表示されます")));
         player.openInventory(inv);
     }

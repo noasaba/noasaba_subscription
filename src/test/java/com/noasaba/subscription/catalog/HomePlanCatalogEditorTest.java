@@ -26,6 +26,7 @@ class HomePlanCatalogEditorTest {
         HomePlanCatalogEditor editor = editor();
         HomePlanCatalogEditor.Draft draft = editor.createDraft();
         assertEquals("home_custom_1", draft.id());
+        assertEquals("vault", draft.billingProvider());
         assertFalse(draft.enabled());
         assertEquals(0, draft.price());
         assertEquals(4, draft.homeLimit(), "existing Home 3 establishes the next default total cap");
@@ -40,7 +41,7 @@ class HomePlanCatalogEditorTest {
         assertEquals(1, updated.publicLimit());
         assertNotEquals(draft.revision(), updated.revision());
 
-        var catalog = new ProductCatalogLoader(Set.of("votingplugin"), EntitlementRegistry.builtIns().types())
+        var catalog = new ProductCatalogLoader(Set.of("votingplugin", "vault"), EntitlementRegistry.builtIns().types())
                 .load(temp.resolve("products.yml").toFile());
         assertTrue(catalog.warnings().isEmpty());
         assertEquals(Set.of("home_2", "home_3", "home_plus", "home_custom_1"), catalog.products().keySet());
@@ -59,7 +60,7 @@ class HomePlanCatalogEditorTest {
         assertNotEquals(draft.fileToken(), saved.fileToken());
         assertThrows(HomePlanCatalogEditor.StaleCatalogException.class,
                 () -> editor.update(draft, false, "stale overwrite", 20, 30, 3, 0, true, false));
-        assertTrue(new ProductCatalogLoader(Set.of("votingplugin"), EntitlementRegistry.builtIns().types())
+        assertTrue(new ProductCatalogLoader(Set.of("votingplugin", "vault"), EntitlementRegistry.builtIns().types())
                 .load(temp.resolve("products.yml").toFile()).warnings().isEmpty());
     }
 
@@ -87,7 +88,7 @@ class HomePlanCatalogEditorTest {
         var updated = editor.update(publicOnly, false, "PublicHome only updated", 25, 30, 0, 2, true, false);
         assertEquals(0, updated.homeLimit());
         assertEquals(2, updated.publicLimit());
-        var loaded = new ProductCatalogLoader(Set.of("votingplugin"), EntitlementRegistry.builtIns().types())
+        var loaded = new ProductCatalogLoader(Set.of("votingplugin", "vault"), EntitlementRegistry.builtIns().types())
                 .load(temp.resolve("products.yml").toFile());
         assertTrue(loaded.products().get("home_public_only").entitlements().stream()
                 .noneMatch(e -> e.type().equals("huskhomes-home-limit")));

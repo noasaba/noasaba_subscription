@@ -51,6 +51,6 @@ class SubscriptionGuiPolicyTest {
 
     private static HomePlanCatalogEditor.Draft homePlan(boolean enabled, int price) {
         return new HomePlanCatalogEditor.Draft("file", "home_3", enabled, "Home 3", "CHEST", 10,
-                List.of(), price, 30, 3, 0, true, false, "revision");
+                List.of(), "vault", price, 30, 3, 0, true, false, "revision");
     }
 }

@@ -32,7 +32,7 @@ public final class HomePlanCatalogEditor {
 
     public HomePlanCatalogEditor(File dataFolder) {
         this.file = new File(dataFolder, "products.yml");
-        this.loader = new ProductCatalogLoader(Set.of("votingplugin"), EntitlementRegistry.builtIns().types());
+        this.loader = new ProductCatalogLoader(Set.of("votingplugin", "vault"), EntitlementRegistry.builtIns().types());
     }
 
     public synchronized List<Draft> drafts() throws IOException, InvalidConfigurationException {
@@ -51,7 +51,7 @@ public final class HomePlanCatalogEditor {
             int days = Math.toIntExact(product.periodMillis() / 86_400_000L);
             if (product.periodMillis() % 86_400_000L != 0 || days < 1 || days > MAX_DAYS) continue;
             result.add(new Draft(token, product.id(), product.enabled(), product.displayName(), product.material(), product.order(),
-                    product.description(), product.price(), days, homeLimit, publicLimit,
+                    product.description(), product.billingProvider(), product.price(), days, homeLimit, publicLimit,
                     product.autoRenewAllowed(), product.autoRenewDefault(), product.revision()));
         }
         result.sort(Comparator.comparingInt(Draft::order).thenComparing(Draft::id));
@@ -78,7 +78,7 @@ public final class HomePlanCatalogEditor {
         product.set("display.material", "CHEST");
         product.set("display.order", products.getKeys(false).size() * 10 + 10);
         product.set("display.description", List.of("契約期間中、Homeを合計" + homeLimit + "件まで利用できます"));
-        product.set("billing.provider", "votingplugin");
+        product.set("billing.provider", "vault");
         product.set("billing.price", 0);
         product.set("billing.period", "30d");
         product.set("billing.auto-renew.allowed", true);
@@ -114,7 +114,7 @@ public final class HomePlanCatalogEditor {
     public static void validate(boolean enabled, String name, int price, int days, int homeLimit, int publicLimit,
                                 boolean autoRenewAllowed, boolean autoRenewDefault) {
         if (name == null || name.isBlank() || name.strip().length() > 64) throw new IllegalArgumentException("商品名は1〜64文字で入力してください");
-        if (price < 0 || price > MAX_PRICE) throw new IllegalArgumentException("価格は0〜" + MAX_PRICE + " Vote Pointです");
+        if (price < 0 || price > MAX_PRICE) throw new IllegalArgumentException("価格は0〜" + MAX_PRICE + "の整数です");
         if (enabled && price == 0) throw new IllegalArgumentException("公開中の商品には1以上の価格を設定してください");
         if (days < 1 || days > MAX_DAYS) throw new IllegalArgumentException("期間は1〜" + MAX_DAYS + "日です");
         if (homeLimit < 0 || homeLimit > MAX_HOME_LIMIT) throw new IllegalArgumentException("Home合計上限は0〜" + MAX_HOME_LIMIT + "件です（0はHome枠の付与なし）");
@@ -163,7 +163,7 @@ public final class HomePlanCatalogEditor {
     }
 
     public record Draft(String fileToken, String id, boolean enabled, String name, String material, int order,
-                        List<String> description, int price, int days, int homeLimit, int publicLimit,
+                        List<String> description, String billingProvider, int price, int days, int homeLimit, int publicLimit,
                         boolean autoRenewAllowed, boolean autoRenewDefault, String revision) {
         public Draft { description = List.copyOf(description); }
     }

@@ -1,6 +1,6 @@
 # Operations
 
-**noasaba / nanosize** · noasaba_subscription 0.7.5
+**noasaba / nanosize** · noasaba_subscription 0.7.6
 
 ## Startup dependencies and data
 
@@ -10,13 +10,15 @@
 
 `shop.yml` and `shop-items.yml` are a separate one-time goods catalog, reloaded with `/shop admin reload`. Orders snapshot the versioned ItemStack payload, provider, amount, and product revision in SQLite. Paper servers use Paper's raw NBT item codec when available; Bukkit/Spigot falls back to YAML serialization. `DEBITTING` and `DELIVERING` are external-side-effect windows: after restart they move to `MANUAL_REVIEW` and are never replayed automatically. `DELIVERY_PENDING` means no inventory insertion was attempted; it remains pending and is offered to the player on join or with `/shop claim`, even when it is older than the recent-history view. Before completing delivery the plugin calls Bukkit `Player.saveData()` after inventory insertion. This reduces the player-data persistence gap but does not make that save atomic with SQLite. VotingPlugin does not record the local order ID; for an ambiguous payment, compare the player, amount, time, balance and provider records instead of looking up that order ID in VotingPlugin.
 
-## Vote Point safety
+## Payment provider safety
 
 The VotingPlugin adapter invokes its synchronous API on the Bukkit main thread. Vault Economy calls for the one-time shop are also dispatched to the Bukkit main thread because Vault has synchronous methods and no general provider thread-safety contract; a slow Vault Economy backend, including Jecon if it is the provider, may delay a tick. The subscription database work is asynchronous, as is LuckPerms storage. Purchase and renewal operations are persisted before the debit call. `DEBITTING` after a crash means the result is ambiguous: the plugin marks it for review and never automatically retries the debit. The API has no provider transaction ID or atomic compare-and-debit operation.
 
 Purchase and scheduler work are serialized per player UUID inside this JVM, and repeated expiry work re-reads the current subscription before charging. The gateway also serializes this plugin's provider calls per UUID. Other plugins can still change balances between a balance read and debit, and JVM locks do not coordinate multiple servers. Do not run two subscription servers against a shared VotingPlugin database without a distributed lock or an atomic provider debit API.
 
-Both shop and subscription billing calls have a 15-second wait limit. A balance lookup timeout is recorded as a no-debit failure. A debit timeout is recorded as ambiguous; the provider future is not canceled, and its late result is ignored. While that same-process provider request is still running, the plugin refuses manual resolution because a later debit could otherwise execute after a `not-charged` decision. Wait for the request to settle; if it never settles, restart the server and then resolve only after checking provider records and recording evidence. All further Vote Point purchases for that UUID remain blocked until the shop order is manually resolved or subscription-side provider evidence is handled. Do not clear its hold by editing SQLite.
+Both shop and subscription billing calls have a 15-second wait limit. A balance lookup timeout is recorded as a no-debit failure. A debit timeout is recorded as ambiguous; the provider future is not canceled, and its late result is ignored. While that same-process provider request is still running, the plugin refuses manual resolution because a later debit could otherwise execute after a `not-charged` decision. Wait for the request to settle; if it never settles, restart the server and then resolve only after checking provider records and recording evidence. All further purchases for that UUID are blocked until the affected order or subscription payment is resolved. Do not clear its hold by editing SQLite.
+
+Subscription products can use VotingPlugin Vote Points or Vault Economy. Jecon can provide Vault Economy when hooked through Vault; the plugin never creates or manages economy accounts. Vault has no general transaction ID or atomic compare-and-withdraw API, so exceptions or unsuccessful/unknown withdrawal responses are treated as ambiguous and are never automatically debited again. Vault calls run on Bukkit's main thread and a slow Economy provider can delay ticks.
 
 ## LuckPerms projection
 

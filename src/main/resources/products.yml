@@ -10,8 +10,8 @@ products:
       description:
         - "Homeを最大2件まで利用できます"
     billing:
-      provider: votingplugin
-      price: 0
+      provider: vault
+      price: 10000
       period: 30d
       auto-renew:
         allowed: true
@@ -29,8 +29,8 @@ products:
       description:
         - "Homeを最大3件まで利用できます"
     billing:
-      provider: votingplugin
-      price: 0
+      provider: vault
+      price: 20000
       period: 30d
       auto-renew:
         allowed: true
@@ -49,8 +49,8 @@ products:
         - "Homeを最大3件まで利用できます"
         - "PublicHomeを1件公開できます"
     billing:
-      provider: votingplugin
-      price: 0
+      provider: vault
+      price: 30000
       period: 30d
       auto-renew:
         allowed: true

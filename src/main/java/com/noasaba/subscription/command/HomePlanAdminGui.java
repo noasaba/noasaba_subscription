@@ -63,7 +63,7 @@ public final class HomePlanAdminGui implements Listener {
                         (isPublished(plan) ? ChatColor.GREEN : ChatColor.GRAY + "[非公開] ") + plan.name(),
                 List.of(ChatColor.GRAY + "Home合計上限: " + (plan.homeLimit() == 0 ? "付与なし" : plan.homeLimit() + "件"),
                                 ChatColor.GRAY + "PublicHome上限: " + plan.publicLimit() + "件",
-                                ChatColor.GRAY + "期間: " + plan.days() + "日 · " + plan.price() + " Vote Point",
+                                ChatColor.GRAY + "期間: " + plan.days() + "日 · " + priceText(plan),
                                 ChatColor.YELLOW + "クリックして編集")));
             }
             inventory.setItem(49, icon(Material.LIME_DYE, ChatColor.GREEN + "Homeプランを追加",
@@ -90,11 +90,11 @@ public final class HomePlanAdminGui implements Listener {
         if (draft.homeLimit() > 0) previewLore.add(ChatColor.GRAY + "通常2枠の環境なら、追加枠は " + Math.max(0, draft.homeLimit() - 2) + "件");
         previewLore.add(ChatColor.GRAY + "PublicHome上限: " + draft.publicLimit() + "件");
         previewLore.add(ChatColor.GRAY + "期間: " + draft.days() + "日");
-        previewLore.add(ChatColor.GOLD + "価格: " + draft.price() + " Vote Point");
+        previewLore.add(ChatColor.GOLD + "価格: " + priceText(draft));
         previewLore.add(ChatColor.GRAY + "ID: " + draft.id());
         ItemStack preview = icon(material(draft.material()), (isPublished(draft) ? ChatColor.GREEN : ChatColor.GRAY) + draft.name(), previewLore);
         inventory.setItem(13, preview);
-        inventory.setItem(4, icon(Material.GOLD_INGOT, ChatColor.GOLD + "価格: " + draft.price() + " Vote Point", List.of(ChatColor.GRAY + "クリックして入力")));
+        inventory.setItem(4, icon(Material.GOLD_INGOT, ChatColor.GOLD + "価格: " + priceText(draft), List.of(ChatColor.GRAY + "クリックして入力")));
         inventory.setItem(10, icon(Material.RED_DYE, ChatColor.RED + "Home合計上限 -1", List.of()));
         inventory.setItem(11, icon(Material.ENDER_CHEST, ChatColor.AQUA + "Home合計: " + (draft.homeLimit() == 0 ? "付与なし" : draft.homeLimit()), List.of(
                 ChatColor.GRAY + "既存の基本枠を含む上限数",
@@ -164,7 +164,7 @@ public final class HomePlanAdminGui implements Listener {
                 case 23 -> update(player, draft, draft.name(), draft.price(), draft.days(), draft.homeLimit(), draft.publicLimit(), !draft.autoRenewDefault(), null);
                 case 24 -> {
                     if (!isPublished(draft) && draft.price() == 0) {
-                        prompt(player, draft, PromptType.PRICE, "公開価格を1〜100000000のVote Pointで入力してください（cancelで中止）");
+                        prompt(player, draft, PromptType.PRICE, "公開価格を1〜100000000の整数で入力してください（cancelで中止）");
                         return;
                     }
                     openToggleConfirm(player, draft, !isPublished(draft));
@@ -183,7 +183,7 @@ public final class HomePlanAdminGui implements Listener {
         List<String> details = new ArrayList<>();
         details.add(ChatColor.GRAY + "Home合計上限: " + (draft.homeLimit() == 0 ? "付与なし" : draft.homeLimit() + "件"));
         details.add(ChatColor.GRAY + "PublicHome上限: " + draft.publicLimit() + "件");
-        details.add(ChatColor.GOLD + "価格: " + draft.price() + " Vote Point / " + draft.days() + "日");
+        details.add(ChatColor.GOLD + "価格: " + priceText(draft) + " / " + draft.days() + "日");
         details.add(" ");
         if (publish) {
             details.add(ChatColor.YELLOW + "このプランが購入者向けHome一覧に表示されます。");
@@ -297,6 +297,11 @@ public final class HomePlanAdminGui implements Listener {
 
     static boolean isPublished(HomePlanCatalogEditor.Draft draft) {
         return draft.enabled() && draft.price() > 0;
+    }
+
+    private String priceText(HomePlanCatalogEditor.Draft draft) {
+        try { return plugin.billingAmount(draft.billingProvider(), draft.price()); }
+        catch (RuntimeException unavailable) { return draft.price() + " " + draft.billingProvider(); }
     }
 
     static boolean isAdminActionClick(ClickType clickType) { return clickType == ClickType.LEFT; }
