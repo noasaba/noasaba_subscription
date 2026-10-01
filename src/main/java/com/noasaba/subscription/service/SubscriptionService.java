@@ -161,13 +161,15 @@ public final class SubscriptionService {
         BillingOperationState state=switch(result){case INSUFFICIENT_FUNDS->BillingOperationState.INSUFFICIENT_FUNDS;case PROVIDER_UNAVAILABLE,FAILED->BillingOperationState.FAILED;case AMBIGUOUS->BillingOperationState.AMBIGUOUS;case SUCCESS->throw new IllegalArgumentException();};
         String reason=switch(result){case INSUFFICIENT_FUNDS->"INSUFFICIENT_FUNDS";case PROVIDER_UNAVAILABLE->"PAYMENT_UNAVAILABLE";case FAILED->"PAYMENT_FAILED";case AMBIGUOUS->"DEBIT_RESULT_UNKNOWN";case SUCCESS->"";};
         return updateOperation(op.operationId(),state,reason).thenApply(v->switch(result){
-            case INSUFFICIENT_FUNDS->"残高が不足しています（必要: "+formatAmount(op.billingProvider(),op.amount())+"）。残高は消費されていません";
+            case INSUFFICIENT_FUNDS->"残高が不足しています（必要額: "+op.amount()+" "+currencyName(op.billingProvider())+"）。残高は消費されていません";
             case PROVIDER_UNAVAILABLE->"決済providerが利用できません";
             case FAILED->"決済に失敗しました。残高を確認してください";
             case AMBIGUOUS->"決済結果が不明です。再購入せず管理者へご連絡ください";
             case SUCCESS->throw new IllegalArgumentException();
         });
     }
+
+    private static String currencyName(String provider){return switch(provider){case "vault"->"Jecon";case "votingplugin"->"Vote Point";default->provider;};}
 
     public CompletableFuture<Boolean> canPurchase(UUID player,String productId){
         ProductDefinition product=catalog.products().get(productId);if(product==null||!product.purchasable())return CompletableFuture.completedFuture(false);

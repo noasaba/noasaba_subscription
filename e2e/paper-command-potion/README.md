@@ -1,6 +1,6 @@
 # Paper 26.2 command-potion E2E probe
 
-This is a staging-only helper plugin for exercising `noasaba_subscription` 0.7.6's paid shop path with a command-created potion. It is kept outside production sources and does not call SQLite, edit VotingPlugin's database, or contain server credentials.
+This is a staging-only helper plugin for exercising `noasaba_subscription` 0.7.7's paid shop path with a command-created potion. It is kept outside production sources and does not call SQLite, edit VotingPlugin's database, or contain server credentials.
 
 The helper asks Paper's vanilla `ItemArgument` parser to parse a `/give`-style item argument containing a custom potion base, two custom effects, a color, a custom name, and an opaque `minecraft:custom_data` marker. It then exercises the production capture method, catalog reload, real VotingPlugin user API, shop purchase, persisted SQLite order snapshot, and delivery code.
 

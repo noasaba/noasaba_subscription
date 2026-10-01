@@ -1,6 +1,6 @@
 # Operations
 
-**noasaba / nanosize** · noasaba_subscription 0.7.6
+**noasaba / nanosize** · noasaba_subscription 0.7.7
 
 ## Startup dependencies and data
 
