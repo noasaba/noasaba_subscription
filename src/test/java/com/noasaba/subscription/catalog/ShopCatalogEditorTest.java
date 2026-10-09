@@ -25,7 +25,7 @@ class ShopCatalogEditorTest {
         assertThrows(IllegalArgumentException.class,()->ShopCatalogEditor.validateFields("general",1,1,64,"Item",List.of("1","2","3","4","5","6","7","8","9")));
     }
 
-    @Test void acceptsVaultDecimalsAndRejectsFractionalVotePoints(){
+    @Test void acceptsArkDecimalsAndRejectsLegacyCurrencySelection(){
         assertDoesNotThrow(()->ShopCatalogEditor.validateFields("potions",new BigDecimal("2.50"),"vault",1,64,"Potion",List.of()));
         assertThrows(IllegalArgumentException.class,()->ShopCatalogEditor.validateFields("potions",new BigDecimal("2.50"),"votingplugin",1,64,"Potion",List.of()));
         assertThrows(IllegalArgumentException.class,()->ShopCatalogEditor.validateFields("potions",new BigDecimal("2.1234567"),"vault",1,64,"Potion",List.of()));

@@ -37,7 +37,7 @@ class ShopGuiPolicyTest {
         assertTrue(presentation.lore().contains("Captured effect detail"));
         assertTrue(presentation.lore().contains("§7アイテム名: Command Brew"));
         assertTrue(presentation.lore().contains("§7Two custom effects"));
-        assertTrue(presentation.lore().contains("§6価格 §f20 Vote Point"));
+        assertTrue(presentation.lore().contains("§6価格 §f20 ark"));
     }
 
     @Test void listingDoesNotRepeatCapturedNameWhenItMatchesSkuName() {

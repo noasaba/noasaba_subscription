@@ -12,7 +12,7 @@ public final class HistoryRepository {
         }
     }
     public void append(UUID player, String event, String plan, int amount, Long oldExpiry, Long newExpiry, String metadata) throws SQLException {
-        append(player,event,plan,amount,oldExpiry,newExpiry,metadata,null,"homes","legacy-v2","votingplugin");
+        append(player,event,plan,amount,oldExpiry,newExpiry,metadata,null,"homes","legacy-v2","vault");
     }
     public void append(UUID player,String event,String product,int amount,Long oldExpiry,Long newExpiry,String metadata,
                        String subscriptionId,String groupId,String revision,String provider) throws SQLException {

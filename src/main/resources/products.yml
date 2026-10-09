@@ -1,43 +1,43 @@
 schema-version: 1
 products:
   home_2:
-    enabled: false
+    enabled: true
     group: homes
     display:
-      name: "Home 2"
+      name: "Home +2"
       material: CHEST
       order: 10
       description:
-        - "Homeを最大2件まで利用できます"
+        - "Homeを合計5件まで利用できます"
     billing:
       provider: vault
-      price: 10000
-      period: 30d
+      price: 1200
+      period: 6d
       auto-renew:
         allowed: true
-        default: true
+        default: false
     entitlements:
       - type: huskhomes-home-limit
-        limit: 2
+        limit: 5
   home_3:
-    enabled: false
+    enabled: true
     group: homes
     display:
-      name: "Home 3"
+      name: "Home +3"
       material: ENDER_CHEST
       order: 20
       description:
-        - "Homeを最大3件まで利用できます"
+        - "Homeを合計6件まで利用できます"
     billing:
       provider: vault
-      price: 20000
-      period: 30d
+      price: 1800
+      period: 9d
       auto-renew:
         allowed: true
-        default: true
+        default: false
     entitlements:
       - type: huskhomes-home-limit
-        limit: 3
+        limit: 6
   home_plus:
     enabled: false
     group: homes

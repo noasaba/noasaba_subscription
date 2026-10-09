@@ -7,7 +7,7 @@ website: https://noasaba.com
 description: Isolated Paper staging probe for command potion delivery and Home subscription projection. noasaba / nanosize
 depend:
   - NoasabaSubscription
-  - VotingPlugin
+  - Vault
   - LuckPerms
 softdepend:
   - PlaceholderAPI

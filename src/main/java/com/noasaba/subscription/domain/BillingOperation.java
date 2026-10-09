@@ -10,7 +10,7 @@ public record BillingOperation(String operationId, UUID playerId, String subscri
     public BillingOperation(String operationId, UUID playerId, String operationType,
                             String planId, int amount, BillingOperationState state,
                             long createdAt, long updatedAt, String errorCode, String metadata) {
-        this(operationId,playerId,null,"homes",planId,"legacy-v2","votingplugin",operationType,
+        this(operationId,playerId,null,"homes",planId,"legacy-v2","vault",operationType,
                 amount,state,createdAt,updatedAt,errorCode,metadata);
     }
     public String planId() { return productId; }

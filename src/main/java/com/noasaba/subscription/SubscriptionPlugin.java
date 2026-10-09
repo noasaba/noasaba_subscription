@@ -10,13 +10,10 @@ import com.noasaba.subscription.catalog.ProductCatalog;
 import com.noasaba.subscription.catalog.ProductCatalogLoader;
 import com.noasaba.subscription.catalog.ProductCatalogManager;
 import com.noasaba.subscription.billing.BillingProvider;
-import com.noasaba.subscription.billing.VotingPluginBillingProvider;
 import com.noasaba.subscription.billing.VaultSubscriptionBillingProvider;
 import com.noasaba.subscription.domain.SubscriptionPlan;
 import com.noasaba.subscription.integration.LuckPermsEntitlements;
 import com.noasaba.subscription.integration.HomeAccessController;
-import com.noasaba.subscription.integration.VotePointGateway;
-import com.noasaba.subscription.integration.VotingPluginVotePointGateway;
 import com.noasaba.subscription.service.SubscriptionService;
 import com.noasaba.subscription.storage.Database;
 import net.luckperms.api.LuckPerms;
@@ -65,27 +62,24 @@ public final class SubscriptionPlugin extends JavaPlugin implements Listener {
 
         if(getServer().getPluginManager().getPlugin("HuskHomes")==null || !getServer().getPluginManager().isPluginEnabled("HuskHomes"))
             getLogger().warning("HuskHomes unavailable; Home limit entitlements may not be enforced until it is enabled.");
-        VotingPluginVotePointGateway voteGateway = null;
-        org.bukkit.plugin.Plugin votingPlugin = getServer().getPluginManager().getPlugin("VotingPlugin");
-        if (votingPlugin instanceof com.bencodez.votingplugin.VotingPluginMain && votingPlugin.isEnabled()) {
-            voteGateway = new VotingPluginVotePointGateway(this, votingPlugin);
-        } else {
-            getLogger().warning("VotingPlugin API unavailable; status/debug remain enabled and purchases fail closed.");
-        }
         saveResourceIfMissing("products.yml"); saveResourceIfMissing("messages.yml");
+        try {
+            var migratedPlans = new com.noasaba.subscription.catalog.HomePlanCatalogEditor(getDataFolder()).migrateUnmodifiedDefaultPlans();
+            if (!migratedPlans.isEmpty()) getLogger().info("Updated untouched default Home plans to Ark pricing: "+String.join(", ",migratedPlans));
+        } catch (Exception migrationError) {
+            getLogger().warning("Could not migrate untouched default Home plans; existing product settings were kept: "+migrationError.getMessage());
+        }
         try{messages.load(new java.io.File(getDataFolder(),"messages.yml"));}catch(Exception invalid){getLogger().warning("Could not parse messages.yml; using built-in messages: "+invalid.getMessage());messages=new YamlConfiguration();}
         var registry=com.noasaba.subscription.entitlement.EntitlementRegistry.builtIns();
-        catalogLoader=new ProductCatalogLoader(Set.of("votingplugin","vault"),registry.types());catalogManager=new ProductCatalogManager(catalogLoader);
+        catalogLoader=new ProductCatalogLoader(Set.of("vault"),registry.types());catalogManager=new ProductCatalogManager(catalogLoader);
         try{ProductCatalog loaded=catalogManager.reload(new java.io.File(getDataFolder(),"products.yml"));loaded.warnings().forEach(getLogger()::warning);getLogger().info("Loaded "+loaded.products().size()+" products");}
         catch(Exception invalid){getLogger().severe("Could not load products.yml; no purchases available: "+invalid.getMessage());catalogManager.install(ProductCatalog.empty());}
-        rebuildService(voteGateway);
+        rebuildService();
         saveResourceIfMissing("shop.yml");saveResourceIfMissing("shop-items.yml");
-        shopCatalogManager=new com.noasaba.subscription.catalog.ShopCatalogManager(new com.noasaba.subscription.catalog.ShopCatalogLoader(Set.of("votingplugin","vault")));
+        shopCatalogManager=new com.noasaba.subscription.catalog.ShopCatalogManager(new com.noasaba.subscription.catalog.ShopCatalogLoader(Set.of("vault")));
         try{var shop=shopCatalogManager.reload(new java.io.File(getDataFolder(),"shop.yml"),new java.io.File(getDataFolder(),"shop-items.yml"));shop.warnings().forEach(getLogger()::warning);getLogger().info("Loaded "+shop.products().size()+" one-time shop products");}
         catch(Exception invalid){getLogger().severe("Could not load shop.yml; item purchases are disabled: "+invalid.getMessage());shopCatalogManager.install(com.noasaba.subscription.catalog.ShopCatalog.empty());}
         Map<String,com.noasaba.subscription.billing.ShopBillingProvider> shopBilling=new LinkedHashMap<>();
-        shopBilling.put("votingplugin",new com.noasaba.subscription.billing.VotingPluginShopBillingProvider(
-                new VotingPluginBillingProvider(voteGateway==null?new com.noasaba.subscription.integration.UnavailableVotePointGateway():voteGateway)));
         shopBilling.put("vault",new com.noasaba.subscription.billing.VaultShopBillingProvider(this));
         shopService=new com.noasaba.subscription.service.ShopService(database,service,shopBilling);
         shopService.updateCatalog(shopCatalogManager.current());
@@ -124,14 +118,11 @@ public final class SubscriptionPlugin extends JavaPlugin implements Listener {
                 .exceptionally(error->{getLogger().warning("Subscription cache refresh skipped until recovery succeeds: "+root(error).getMessage());return null;});
         for(Player player:Bukkit.getOnlinePlayers()) refreshView(player.getUniqueId());
         var vaultProvider=shopService.billingProvider("vault");
-        getLogger().info("noasaba / nanosize Subscription v"+getDescription().getVersion()+" enabled. VotingPlugin available="+(voteGateway!=null)+", Vault Economy available="+(vaultProvider!=null&&vaultProvider.isAvailable()));
+        getLogger().info("noasaba / nanosize Subscription v"+getDescription().getVersion()+" enabled. Ark economy available="+(vaultProvider!=null&&vaultProvider.isAvailable()));
     }
 
-    private VotePointGateway voteGateway;
-    private void rebuildService(VotePointGateway gateway){
-        voteGateway=gateway;
+    private void rebuildService(){
         Map<String,BillingProvider> providers=new LinkedHashMap<>();
-        providers.put("votingplugin",new VotingPluginBillingProvider(gateway==null?new com.noasaba.subscription.integration.UnavailableVotePointGateway():gateway));
         providers.put("vault",new VaultSubscriptionBillingProvider(this));
         service=new SubscriptionService(database,providers,luckPerms==null?new com.noasaba.subscription.integration.UnavailableEntitlementGateway():new LuckPermsEntitlements(luckPerms),catalogManager.current(),getConfig().getInt("terms-version",1));
         api=new SubscriptionApiProvider(service);
@@ -159,10 +150,9 @@ public final class SubscriptionPlugin extends JavaPlugin implements Listener {
     }
     private void refreshView(UUID id){ service.get(id).thenAccept(o -> viewCache.put(id,o)).exceptionally(e -> null); }
     public void refreshPlaceholderView(UUID id){refreshView(id);}
-    public java.util.concurrent.CompletableFuture<Integer> votePoints(UUID id){return service.voteBalance(id);}
     public java.util.concurrent.CompletableFuture<Integer> billingBalance(UUID id,String provider){return service.getBalance(id,provider);}
     public String billingAmount(String provider,int amount){return service.formatAmount(provider,amount);}
-    public String billingCurrencyName(String provider){return switch(provider){case "vault"->"Jecon残高";case "votingplugin"->"Vote Point";default->provider;};}
+    public String billingCurrencyName(String provider){return "vault".equals(provider)?"Ark残高":provider;}
     public void deliverShopOrder(Player player,String orderId){
         shopService.get(orderId).whenComplete((order,error)->Bukkit.getScheduler().runTask(this,()->{
             if(error!=null||!player.isOnline()||!player.getUniqueId().equals(order.playerId()))return;
@@ -281,9 +271,9 @@ public final class SubscriptionPlugin extends JavaPlugin implements Listener {
     }
     public void doctor(org.bukkit.command.CommandSender sender){
         sender.sendMessage("Doctor: database "+(database==null?"DOWN":"READY")+", catalog "+service.catalog().products().size()+" products, billing "+(service.providerAvailable()?"READY":"UNAVAILABLE"));
-        for(String name:List.of("LuckPerms","HuskHomes","VotingPlugin")){var dependency=getServer().getPluginManager().getPlugin(name);sender.sendMessage(name+": "+(dependency!=null&&dependency.isEnabled()?"enabled v"+dependency.getDescription().getVersion():"unavailable"));}
+        for(String name:List.of("LuckPerms","HuskHomes")){var dependency=getServer().getPluginManager().getPlugin(name);sender.sendMessage(name+": "+(dependency!=null&&dependency.isEnabled()?"enabled v"+dependency.getDescription().getVersion():"unavailable"));}
         var vaultPlugin=getServer().getPluginManager().getPlugin("Vault");var vaultProvider=shopService.billingProvider("vault");
-        sender.sendMessage("Vault: "+(vaultPlugin!=null&&vaultPlugin.isEnabled()?"enabled v"+vaultPlugin.getDescription().getVersion():"optional / unavailable")+" · Economy service "+(vaultProvider!=null&&vaultProvider.isAvailable()?"READY":"unavailable"));
+        sender.sendMessage("Ark economy: "+(vaultPlugin!=null&&vaultPlugin.isEnabled()&&vaultProvider!=null&&vaultProvider.isAvailable()?"READY":"unavailable (Vault/Ark provider required)"));
         sender.sendMessage("PlaceholderAPI: "+(getServer().getPluginManager().isPluginEnabled("PlaceholderAPI")?"enabled":"optional / unavailable"));
         service.getAll().whenComplete((rows,error)->Bukkit.getScheduler().runTask(this,()->sender.sendMessage("Database: "+(error==null?"READY · "+rows.size()+" subscriptions":"ERROR: "+root(error).getMessage()))));
     }

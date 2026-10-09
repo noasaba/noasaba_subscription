@@ -62,12 +62,12 @@ public final class SubscriptionGui implements Listener {
         int page = Math.max(0, Math.min(requestedPage, pageCount - 1));
         PageHolder holder = new PageHolder(page, pageCount, homePlansOnly);
         Inventory inventory = Bukkit.createInventory(holder, PAGE_SIZE_SLOTS,
-                (homePlansOnly ? "Home枠・PublicHomeプラン  " : "サブスクリプション  ") + (page + 1) + "/" + pageCount);
+                (homePlansOnly ? "Home枠を購入  " : "サブスクリプション  ") + (page + 1) + "/" + pageCount);
         holder.inventory = inventory;
         decorate(inventory, PAGE_SIZE_SLOTS);
         renderProducts(inventory, holder, products, List.of(), false);
         String pageProvider = singleProvider(products);
-        put(inventory, 4, Material.GOLD_INGOT, GOLD + (pageProvider == null ? "商品ごとの支払い通貨" : plugin.billingCurrencyName(pageProvider)), List.of(GRAY + "残高を確認しています…"));
+        put(inventory, 4, Material.GOLD_INGOT, GOLD + "支払い通貨: Ark", List.of(GRAY + "価格と残高は購入確認画面に表示します"));
         put(inventory, 49, Material.BOOK, GOLD + "契約状況", List.of(GRAY + "現在の契約と期限をチャットに表示"));
         put(inventory, 50, Material.PAPER, GOLD + "使い方", homePlansOnly ? List.of(
                 GRAY + "Home上限は基本枠を含む合計数です",
@@ -75,10 +75,10 @@ public final class SubscriptionGui implements Listener {
                 GRAY + "PublicHome上限は別に表示されます",
                 GRAY + "商品を選ぶと期間・価格・特典を確認できます") : List.of(
                 GRAY + "1. 商品をクリックして条件を確認",
-                GRAY + "2. 価格と購入後の残高を確認",
-                GRAY + "3. 「購入する」を押して確定",
+                GRAY + "2. 価格と購入後のArk残高を確認",
+                GRAY + "3. Arkの請求額を確認して「購入する」",
                 GRAY + "予約商品は現在の期限後に切り替わります"));
-        if (homePlansOnly) put(inventory, 47, Material.ARROW, GREEN + "現物商品へ戻る", List.of(GRAY + "ショップの商品一覧へ戻ります"));
+        if (homePlansOnly) put(inventory, 47, Material.ARROW, GREEN + "現物商品を見る", List.of(GRAY + "一度だけ買えるアイテムを表示します"));
         if (page > 0) put(inventory, 45, Material.ARROW, GREEN + "前のページ", List.of(GRAY + "商品一覧へ戻る"));
         if (page + 1 < pageCount) put(inventory, 53, Material.ARROW, GREEN + "次のページ", List.of(GRAY + "商品を表示"));
         player.openInventory(inventory);
@@ -338,6 +338,7 @@ public final class SubscriptionGui implements Listener {
         List<String> termLore = new ArrayList<>();
         termLore.add(GOLD + "契約期間  " + ChatColor.WHITE + formatPeriod(product.periodMillis()));
         termLore.add(GOLD + "初回価格  " + ChatColor.WHITE + price(product));
+        termLore.add(GRAY + "購入を確定するとArkを一度支払います");
         termLore.add(GOLD + "自動更新の初期設定  " + ChatColor.WHITE
                 + (product.autoRenewAllowed() ? (product.autoRenewDefault() ? "ON" : "OFF") : "利用不可"));
         termLore.add(product.autoRenewAllowed()
@@ -394,14 +395,14 @@ public final class SubscriptionGui implements Listener {
         if (balance == null)
             return item(Material.BARRIER, ChatColor.RED + "決済を確認できません", List.of(GRAY + plugin.billingCurrencyName(product.billingProvider()) + "を取得できませんでした"));
         if (balance < product.price())
-            return item(Material.RED_STAINED_GLASS_PANE, ChatColor.RED + "ポイント不足", List.of(
+            return item(Material.RED_STAINED_GLASS_PANE, ChatColor.RED + "Ark不足", List.of(
                     GOLD + "必要  " + ChatColor.WHITE + price(product),
                     GOLD + "残高  " + ChatColor.WHITE + plugin.billingAmount(product.billingProvider(), balance),
                     GRAY + "残高を追加してからお試しください"));
         return item(Material.LIME_CONCRETE, GREEN + "購入する", List.of(
                 GOLD + "今回の請求  " + ChatColor.WHITE + price(product),
                 GOLD + "購入後の残高  " + ChatColor.WHITE + plugin.billingAmount(product.billingProvider(), balance - product.price()),
-                GRAY + "クリックで購入を確定します"));
+                GRAY + "クリックで購入を確定します。自動更新は初期OFFです"));
     }
 
     @EventHandler
@@ -424,7 +425,7 @@ public final class SubscriptionGui implements Listener {
     private void handleContractClick(Player player, ContractHolder holder, int slot) {
         if (slot == 49) {
             if (homePlansFromShop.contains(player.getUniqueId())) open(player, 0);
-            else if(enteredFromShop.remove(player.getUniqueId()))plugin.shopGui().open(player);
+            else if(enteredFromShop.remove(player.getUniqueId()))plugin.shopGui().openItems(player);
             else open(player);
             return;
         }
@@ -451,10 +452,10 @@ public final class SubscriptionGui implements Listener {
     private void handlePageClick(Player player, PageHolder holder, int slot) {
         if (slot == 47 && homePlansFromShop.remove(player.getUniqueId())) {
             enteredFromShop.remove(player.getUniqueId());
-            plugin.shopGui().open(player);
+            plugin.shopGui().openItems(player);
             return;
         }
-        if(slot==47&&enteredFromShop.remove(player.getUniqueId())){plugin.shopGui().open(player);return;}
+        if(slot==47&&enteredFromShop.remove(player.getUniqueId())){plugin.shopGui().openItems(player);return;}
         if (slot == 45 && holder.page > 0) {
             open(player, holder.page - 1);
             return;

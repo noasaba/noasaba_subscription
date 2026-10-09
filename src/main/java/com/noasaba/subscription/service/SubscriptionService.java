@@ -2,14 +2,12 @@ package com.noasaba.subscription.service;
 
 import com.noasaba.subscription.billing.BillingProvider;
 import com.noasaba.subscription.billing.BillingResult;
-import com.noasaba.subscription.billing.VotingPluginBillingProvider;
 import com.noasaba.subscription.catalog.EntitlementDefinition;
 import com.noasaba.subscription.catalog.EntitlementSnapshotCodec;
 import com.noasaba.subscription.catalog.ProductCatalog;
 import com.noasaba.subscription.catalog.ProductDefinition;
 import com.noasaba.subscription.domain.*;
 import com.noasaba.subscription.integration.EntitlementGateway;
-import com.noasaba.subscription.integration.VotePointGateway;
 import com.noasaba.subscription.storage.*;
 
 import java.nio.charset.StandardCharsets;
@@ -41,6 +39,10 @@ public final class SubscriptionService {
                                ProductCatalog catalog,int termsVersion){
         this(db,billingProviders,entitlements,catalog,termsVersion,15_000L);
     }
+    public SubscriptionService(Database db,BillingProvider billing,EntitlementGateway entitlements,
+                               Map<String,SubscriptionPlan> plans,int termsVersion){
+        this(db,Map.of(billing.id(),billing),entitlements,catalogFromPlans(plans),termsVersion);
+    }
     SubscriptionService(Database db,Map<String,BillingProvider> billingProviders,EntitlementGateway entitlements,
                         ProductCatalog catalog,int termsVersion,long billingTimeoutMillis){
         if(billingTimeoutMillis<1)throw new IllegalArgumentException("billingTimeoutMillis must be positive");
@@ -48,15 +50,9 @@ public final class SubscriptionService {
         this.history=new HistoryRepository(db);this.shopOrders=new ShopOrderRepository(db);this.entitlements=entitlements;this.billingProviders=Map.copyOf(billingProviders);
         this.catalog=catalog;this.termsVersion=termsVersion;this.billingTimeoutMillis=billingTimeoutMillis;
     }
-
-    /** Compatibility constructor for 0.3.x service tests and integrations. */
-    public SubscriptionService(Database db,VotePointGateway votes,EntitlementGateway entitlements,
-                               Map<String,SubscriptionPlan> plans,int termsVersion){
-        this(db,Map.of("votingplugin",new VotingPluginBillingProvider(votes)),entitlements,catalogFromPlans(plans),termsVersion);
-    }
-    SubscriptionService(Database db,VotePointGateway votes,EntitlementGateway entitlements,
+    SubscriptionService(Database db,BillingProvider billing,EntitlementGateway entitlements,
                         Map<String,SubscriptionPlan> plans,int termsVersion,long billingTimeoutMillis){
-        this(db,Map.of("votingplugin",new VotingPluginBillingProvider(votes)),entitlements,catalogFromPlans(plans),termsVersion,billingTimeoutMillis);
+        this(db,Map.of(billing.id(),billing),entitlements,catalogFromPlans(plans),termsVersion,billingTimeoutMillis);
     }
 
     public ProductCatalog catalog(){return catalog;}
@@ -79,9 +75,8 @@ public final class SubscriptionService {
     public CompletableFuture<Optional<Subscription>> get(UUID player,String group){return CompletableFuture.supplyAsync(()->{try{return subscriptions.find(player,group);}catch(Exception e){throw new CompletionException(e);}},db.executor());}
     public CompletableFuture<List<Subscription>> getSubscriptions(UUID player){return CompletableFuture.supplyAsync(()->{try{return subscriptions.findAll(player);}catch(Exception e){throw new CompletionException(e);}},db.executor());}
     public CompletableFuture<List<Subscription>> getAll(){return CompletableFuture.supplyAsync(()->{try{return subscriptions.findAll();}catch(Exception e){throw new CompletionException(e);}},db.executor());}
-    public CompletableFuture<Integer> voteBalance(UUID player){return getBalance(player,"votingplugin");}
     public CompletableFuture<Integer> getBalance(UUID player,String provider){BillingProvider billing=billingProviders.get(provider);return billing==null?CompletableFuture.failedFuture(new IllegalArgumentException("Unknown billing provider "+provider)):billing.getBalance(player);}
-    public String formatAmount(String provider,int amount){BillingProvider billing=billingProviders.get(provider);return billing==null?amount+" "+provider:billing.formatAmount(amount);}
+    public String formatAmount(String provider,int amount){if("votingplugin".equals(provider))return amount+" legacy Vote Points";BillingProvider billing=billingProviders.get(provider);return billing==null?amount+" "+provider:billing.formatAmount(amount);}
     /** Shared-currency hold queried by all purchase surfaces before starting a debit. */
     public CompletableFuture<Boolean> hasUnresolvedPayment(UUID player){return hasUnresolvedPaymentAsync(player);}
 
@@ -100,8 +95,8 @@ public final class SubscriptionService {
         if(product==null||!product.purchasable())return CompletableFuture.completedFuture("商品が販売されていないか、価格が未設定です");
         if(expectedRevision!=null&&!expectedRevision.equals(product.revision()))return CompletableFuture.completedFuture("商品内容が変更されました。最新の商品を確認してください。");
         BillingProvider billing=billingProviders.get(product.billingProvider());
-        if(billing==null)return CompletableFuture.completedFuture("決済providerが利用できません");
-        if(!billing.isAvailable())return CompletableFuture.completedFuture("決済providerが利用できません");
+        if(billing==null)return CompletableFuture.completedFuture("Ark決済を利用できません");
+        if(!billing.isAvailable())return CompletableFuture.completedFuture("Ark決済を利用できません");
         long now=System.currentTimeMillis();
         return hasUnresolvedPaymentAsync(player).thenCompose(blocked->blocked
                 ?CompletableFuture.completedFuture("未解決の決済結果があります。今回は請求していません。管理者の確認後に再度お試しください")
@@ -162,14 +157,14 @@ public final class SubscriptionService {
         String reason=switch(result){case INSUFFICIENT_FUNDS->"INSUFFICIENT_FUNDS";case PROVIDER_UNAVAILABLE->"PAYMENT_UNAVAILABLE";case FAILED->"PAYMENT_FAILED";case AMBIGUOUS->"DEBIT_RESULT_UNKNOWN";case SUCCESS->"";};
         return updateOperation(op.operationId(),state,reason).thenApply(v->switch(result){
             case INSUFFICIENT_FUNDS->"残高が不足しています（必要額: "+op.amount()+" "+currencyName(op.billingProvider())+"）。残高は消費されていません";
-            case PROVIDER_UNAVAILABLE->"決済providerが利用できません";
+            case PROVIDER_UNAVAILABLE->"Ark決済を利用できません";
             case FAILED->"決済に失敗しました。残高を確認してください";
             case AMBIGUOUS->"決済結果が不明です。再購入せず管理者へご連絡ください";
             case SUCCESS->throw new IllegalArgumentException();
         });
     }
 
-    private static String currencyName(String provider){return switch(provider){case "vault"->"Jecon";case "votingplugin"->"Vote Point";default->provider;};}
+    private static String currencyName(String provider){return "Ark";}
 
     public CompletableFuture<Boolean> canPurchase(UUID player,String productId){
         ProductDefinition product=catalog.products().get(productId);if(product==null||!product.purchasable())return CompletableFuture.completedFuture(false);
@@ -185,7 +180,7 @@ public final class SubscriptionService {
         if(product==null||!product.enabled())return CompletableFuture.completedFuture("商品は販売終了です");
         if(product.price()<=0)return CompletableFuture.completedFuture("価格未設定");
         if(expectedRevision!=null&&!expectedRevision.equals(product.revision()))return CompletableFuture.completedFuture("商品内容が変更されました");
-        BillingProvider provider=billingProviders.get(product.billingProvider());if(provider==null||!provider.isAvailable())return CompletableFuture.completedFuture("provider unavailable");
+        BillingProvider provider=billingProviders.get(product.billingProvider());if(provider==null||!provider.isAvailable())return CompletableFuture.completedFuture("Ark決済を利用できません");
         return get(player,product.groupId()).thenApply(current->{
             if(current.isEmpty())return "購入できます";
             Subscription subscription=current.get();
@@ -252,7 +247,7 @@ public final class SubscriptionService {
             catch(Exception e){throw new CompletionException(e);}},db.executor()).thenCompose(found->executeSerialized(found.playerId(),()->{
                 CompletableFuture<?> providerRequest=inFlightDebits.get(operationId);
                 if(providerRequest!=null&&!providerRequest.isDone())
-                    return CompletableFuture.failedFuture(new IllegalStateException("VotingPlugin debit request is still running; wait for it to settle before resolving this payment"));
+                    return CompletableFuture.failedFuture(new IllegalStateException("Ark debit request is still running; wait for it to settle before resolving this payment"));
                 CompletableFuture<Boolean> recoverable=normalized.equals("charged")?canRecoverConfirmedPayment(found):CompletableFuture.completedFuture(true);
                 return recoverable.thenCompose(canRecover->!canRecover
                         ?CompletableFuture.failedFuture(new IllegalStateException("保存済み契約条件からの自動復旧ができないため解決を中止しました。operation="+operationId))
@@ -567,7 +562,7 @@ public final class SubscriptionService {
             List<EntitlementDefinition> definitions=new ArrayList<>();
             if(plan.maxHomes()>0)definitions.add(new EntitlementDefinition("huskhomes-home-limit",Map.of("limit",Integer.toString(plan.maxHomes()))));
             if(plan.maxPublicHomes()>0)definitions.add(new EntitlementDefinition("huskhomes-public-home-limit",Map.of("limit",Integer.toString(plan.maxPublicHomes()))));
-            products.put(plan.id(),new ProductDefinition(plan.id(),plan.enabled(),"homes",plan.id(),"CHEST",plan.id().hashCode(),List.of(),"votingplugin",plan.pricePoints(),plan.durationMillis(),true,false,definitions,"legacy-v2"));
+            products.put(plan.id(),new ProductDefinition(plan.id(),plan.enabled(),"homes",plan.id(),"CHEST",plan.id().hashCode(),List.of(),"vault",plan.priceArk(),plan.durationMillis(),true,false,definitions,"legacy-v2"));
         }
         return new ProductCatalog(products,List.of(),System.currentTimeMillis());
     }

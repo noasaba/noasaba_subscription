@@ -32,7 +32,7 @@ public final class HomePlanCatalogEditor {
 
     public HomePlanCatalogEditor(File dataFolder) {
         this.file = new File(dataFolder, "products.yml");
-        this.loader = new ProductCatalogLoader(Set.of("votingplugin", "vault"), EntitlementRegistry.builtIns().types());
+        this.loader = new ProductCatalogLoader(Set.of("vault"), EntitlementRegistry.builtIns().types());
     }
 
     public synchronized List<Draft> drafts() throws IOException, InvalidConfigurationException {
@@ -57,6 +57,83 @@ public final class HomePlanCatalogEditor {
         result.sort(Comparator.comparingInt(Draft::order).thenComparing(Draft::id));
         return List.copyOf(result);
     }
+
+    /** Updates only the untouched stock Home plans shipped before the Ark-only defaults. */
+    public synchronized List<String> migrateUnmodifiedDefaultPlans() throws IOException, InvalidConfigurationException {
+        YamlConfiguration yaml = load();
+        ConfigurationSection products = yaml.getConfigurationSection("products");
+        if (products == null) throw new InvalidConfigurationException("products section is required");
+        List<DefaultPlanMigration> migrations = List.of(
+                new DefaultPlanMigration("home_2", "Home 2", "CHEST", 10,
+                        "Homeを最大2件まで利用できます", 10_000, 2, "Home +2", 1_200, 6, 5,
+                        "Homeを合計5件まで利用できます"),
+                new DefaultPlanMigration("home_3", "Home 3", "ENDER_CHEST", 20,
+                        "Homeを最大3件まで利用できます", 20_000, 3, "Home +3", 1_800, 9, 6,
+                        "Homeを合計6件まで利用できます"));
+        List<DefaultPlanMigration> changed = new ArrayList<>();
+        for (DefaultPlanMigration migration : migrations) {
+            ConfigurationSection product = products.getConfigurationSection(migration.id());
+            if (!matchesUnmodifiedDefault(product, migration)) continue;
+            product.set("enabled", true);
+            product.set("display.name", migration.newName());
+            product.set("display.description", List.of(migration.newDescription()));
+            product.set("billing.provider", "vault");
+            product.set("billing.price", migration.newPrice());
+            product.set("billing.period", migration.newDays() + "d");
+            product.set("billing.auto-renew.allowed", true);
+            product.set("billing.auto-renew.default", false);
+            product.set("entitlements", List.of(Map.of("type", "huskhomes-home-limit", "limit", migration.newHomeLimit())));
+            changed.add(migration);
+        }
+        if (changed.isEmpty()) return List.of();
+
+        Path target = file.toPath();
+        Path temporary = Files.createTempFile(target.getParent(), "products-migration-", ".yml.tmp");
+        try {
+            String serialized = yaml.saveToString();
+            if (serialized.length() > 1_048_576) throw new IOException("products.yml exceeds 1 MiB");
+            Files.writeString(temporary, serialized, StandardCharsets.UTF_8);
+            var candidate = loader.load(temporary.toFile());
+            for (DefaultPlanMigration migration : changed) {
+                ProductDefinition product = candidate.products().get(migration.id());
+                boolean hasLimit = product != null && product.entitlements().stream().anyMatch(entitlement ->
+                        entitlement.type().equals("huskhomes-home-limit")
+                                && Integer.toString(migration.newHomeLimit()).equals(entitlement.values().get("limit")));
+                if (product == null || !product.enabled() || !product.purchasable()
+                        || !product.billingProvider().equals("vault") || product.price() != migration.newPrice()
+                        || product.periodMillis() != migration.newDays() * 86_400_000L
+                        || !product.displayName().equals(migration.newName()) || !hasLimit) {
+                    throw new InvalidConfigurationException("Migrated default plan failed catalog validation: " + migration.id());
+                }
+            }
+            try { Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
+            catch (AtomicMoveNotSupportedException unsupported) { Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING); }
+        } finally {
+            Files.deleteIfExists(temporary);
+        }
+        return changed.stream().map(DefaultPlanMigration::id).toList();
+    }
+
+    private static boolean matchesUnmodifiedDefault(ConfigurationSection product, DefaultPlanMigration migration) {
+        if (product == null || !"homes".equals(product.getString("group"))
+                || !migration.oldName().equals(product.getString("display.name"))
+                || !migration.material().equals(product.getString("display.material"))
+                || product.getInt("display.order", -1) != migration.order()
+                || !product.getStringList("display.description").equals(List.of(migration.oldDescription()))
+                || !"vault".equals(product.getString("billing.provider"))
+                || product.getInt("billing.price", -1) != migration.oldPrice()
+                || !"30d".equals(product.getString("billing.period"))
+                || !product.getBoolean("billing.auto-renew.allowed")
+                || !product.getBoolean("billing.auto-renew.default")) return false;
+        List<?> entitlements = product.getList("entitlements");
+        if (entitlements == null || entitlements.size() != 1 || !(entitlements.get(0) instanceof Map<?, ?> entitlement)) return false;
+        return "huskhomes-home-limit".equals(String.valueOf(entitlement.get("type")))
+                && Integer.toString(migration.oldHomeLimit()).equals(String.valueOf(entitlement.get("limit")));
+    }
+
+    private record DefaultPlanMigration(String id, String oldName, String material, int order, String oldDescription,
+                                        int oldPrice, int oldHomeLimit, String newName, int newPrice, int newDays,
+                                        int newHomeLimit, String newDescription) {}
 
     /** Creates an unpublished, zero-price plan draft with an absolute total Home cap. */
     public synchronized Draft createDraft() throws IOException, InvalidConfigurationException {
@@ -100,6 +177,7 @@ public final class HomePlanCatalogEditor {
         ConfigurationSection product = yaml.getConfigurationSection("products." + expected.id());
         if (product == null || !"homes".equals(product.getString("group"))) throw new IllegalArgumentException("Home plan not found");
         product.set("enabled", enabled);
+        product.set("billing.provider", "vault");
         product.set("display.name", name.strip());
         product.set("billing.price", price);
         product.set("billing.period", days + "d");

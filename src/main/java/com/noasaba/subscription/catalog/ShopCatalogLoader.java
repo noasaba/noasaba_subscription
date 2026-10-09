@@ -59,12 +59,14 @@ public final class ShopCatalogLoader {
                 if (price.signum() <= 0) throw new IllegalArgumentException("price must be positive");
                 Object rawProvider = selectBillingValue(product.get("provider"), billing == null ? null : billing.get("provider"),
                         "provider", (topLevel, nested) -> topLevel.toString().equals(nested.toString()));
-                String provider = rawProvider == null ? "votingplugin" : rawProvider.toString();
+                String provider = rawProvider == null ? "vault" : rawProvider.toString();
+                if (provider.equals("votingplugin")) {
+                    provider = "vault";
+                    warnings.add("Shop product " + id + " uses a legacy currency setting; its numeric price is now charged in Ark.");
+                }
                 if (!billingProviders.contains(provider)) throw new IllegalArgumentException("unknown provider " + provider);
                 if(price.compareTo(BigDecimal.valueOf(100_000_000))>0||Math.max(0,price.stripTrailingZeros().scale())>6)
                     throw new IllegalArgumentException("price exceeds maximum or supported precision");
-                if(provider.equals("votingplugin")&&price.stripTrailingZeros().scale()>0)
-                    throw new IllegalArgumentException("Vote Point price must be a whole number");
                 String category = product.getString("category", "general");
                 if (!ID.matcher(category).matches()) throw new IllegalArgumentException("category is invalid");
                 ConfigurationSection display = product.getConfigurationSection("display");

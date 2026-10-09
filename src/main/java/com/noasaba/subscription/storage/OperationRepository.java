@@ -107,8 +107,6 @@ public final class OperationRepository {
                 }
                 if(operation.state()!=BillingOperationState.AMBIGUOUS)
                     throw new SQLException("Billing operation is not ambiguous: "+operation.state());
-                if(!"votingplugin".equalsIgnoreCase(operation.billingProvider()))
-                    throw new SQLException("This resolver only supports VotingPlugin operations");
                 long now=System.currentTimeMillis();
                 BillingOperationState target=normalized.equals("charged")?BillingOperationState.DEBITED:BillingOperationState.FAILED;
                 String reason=(normalized.equals("charged")?"ADMIN_CONFIRMED_CHARGED":"ADMIN_CONFIRMED_NOT_CHARGED")+"; evidence="+evidence;
@@ -138,9 +136,9 @@ public final class OperationRepository {
     }
     /** A debit is unresolved until its durable operation reaches a known terminal result. */
     public boolean hasUnresolvedDebit(java.util.UUID player) throws SQLException {
-        String sql="SELECT 1 FROM operations WHERE player_uuid=? AND COALESCE(billing_provider,'votingplugin')='votingplugin' "
+        String sql="SELECT 1 FROM operations WHERE player_uuid=? "
                 +"AND state IN ('PREPARED','DEBITTING','DEBITED','SUBSCRIPTION_UPDATED','ENTITLEMENT_PENDING','AMBIGUOUS') UNION ALL "
-                +"SELECT 1 FROM subscriptions WHERE player_uuid=? AND billing_provider='votingplugin' "
+                +"SELECT 1 FROM subscriptions WHERE player_uuid=? "
                 +"AND status IN ('PAID_PENDING_ENTITLEMENT','RENEWAL_PENDING','MANUAL_REVIEW') LIMIT 1";
         try(var c=db.connection();var p=c.prepareStatement(sql)){
             p.setString(1,player.toString());p.setString(2,player.toString());try(var r=p.executeQuery()){return r.next();}

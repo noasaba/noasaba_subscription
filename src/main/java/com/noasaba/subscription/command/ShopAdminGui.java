@@ -75,9 +75,8 @@ public final class ShopAdminGui implements Listener {
             inventory.setItem(13,preview);
             inventory.setItem(10,icon(Material.REDSTONE,ChatColor.RED+"価格 -10",List.of()));
             inventory.setItem(11,icon(Material.RED_DYE,ChatColor.RED+"価格 -1",List.of()));
-            inventory.setItem(12,icon(draft.provider().equals("vault")?Material.EMERALD:Material.GOLD_INGOT,
-                    ChatColor.AQUA+"決済: "+providerLabel(draft.provider()),List.of(ChatColor.GRAY+"クリックして決済方法を切替",
-                    ChatColor.GRAY+"Vaultを選ぶとサーバー経済残高から請求します")));
+            inventory.setItem(12,icon(Material.EMERALD,
+                    ChatColor.AQUA+"決済通貨: Ark",List.of(ChatColor.GRAY+"すべての商品をArkで販売します")));
             inventory.setItem(14,icon(Material.ITEM_FRAME,ChatColor.AQUA+"商品アイテムを差し替え",List.of(
                     ChatColor.GRAY+"新しい完成品をメインハンドに持ってクリック",
                     ChatColor.GRAY+"手持ちは消費しません。確認画面の後に保存します",
@@ -126,8 +125,7 @@ public final class ShopAdminGui implements Listener {
                 case 11 -> update(player,edit.draft,-1,0,null);
                 case 15 -> update(player,edit.draft,1,0,null);
                 case 16 -> update(player,edit.draft,10,0,null);
-                case 4 -> prompt(player,edit.draft,PromptType.PRICE,"新しい価格を入力してください（Vote Pointは整数、Vaultは小数6桁まで）");
-                case 12 -> toggleProvider(player,edit.draft);
+                case 4 -> prompt(player,edit.draft,PromptType.PRICE,"Ark価格を入力してください（小数6桁まで）");
                 case 14 -> openReplaceConfirm(player,edit.draft);
                 case 19 -> prompt(player,edit.draft,PromptType.CATEGORY,"カテゴリIDを小文字英数字、_、- で入力してください");
                 case 20 -> update(player,edit.draft,0,-1,null);
@@ -207,7 +205,7 @@ public final class ShopAdminGui implements Listener {
             lore.addAll(draft.description().stream().map(line->ChatColor.GRAY+line).toList());
             lore.add(ChatColor.GRAY+"カテゴリ: "+draft.category());
             lore.add(ChatColor.GOLD+"価格: "+formatPrice(draft));
-            lore.add(ChatColor.GRAY+"決済: "+providerLabel(draft.provider()));
+            lore.add(ChatColor.GRAY+"決済: Ark");
             lore.add(ChatColor.GOLD+"販売数: "+draft.quantity());
             lore.add(ChatColor.GRAY+"商品ID: "+draft.id());
             lore.add(" ");
@@ -294,27 +292,18 @@ public final class ShopAdminGui implements Listener {
             }
             if(holder.publish){
                 var provider=plugin.shopService().billingProvider(current.provider());
-                if(provider==null||!provider.isAvailable()||!provider.supportsAmount(current.price()))
-                    throw new IllegalArgumentException("選択中の決済方法が利用できないか、価格形式に対応していません");
+            if(provider==null||!provider.isAvailable()||!provider.supportsAmount(current.price()))
+                    throw new IllegalArgumentException("Ark決済を利用できないか、価格形式に対応していません");
             }
             ShopCatalogEditor.Draft changed=editor.update(current.id(),holder.publish,current.category(),current.price(),current.provider(),current.quantity(),current.name(),current.description());
             reload(player);player.sendMessage(holder.publish?ChatColor.GREEN+"商品を公開しました":ChatColor.YELLOW+"商品の販売を停止しました");openEditor(player,changed.id());
         }catch(Exception error){player.sendMessage(ChatColor.RED+"公開状態を変更できません: "+safe(error));openList(player,0);}
     }
-    private void toggleProvider(Player player,ShopCatalogEditor.Draft draft){
-        try{
-            ShopCatalogEditor.Draft current=fresh(draft.id());
-            String provider=current.provider().equals("vault")?"votingplugin":"vault";
-            ShopCatalogEditor.Draft changed=editor.update(current.id(),current.enabled(),current.category(),current.price(),provider,current.quantity(),current.name(),current.description());
-            reload(player);openEditor(player,changed.id());
-        }catch(Exception error){player.sendMessage(ChatColor.RED+"決済方法を変更できません: "+safe(error));openEditor(player,draft.id());}
-    }
     static boolean isAdminActionClick(ClickType clickType){return clickType==ClickType.LEFT;}
     private String formatPrice(ShopCatalogEditor.Draft draft){
         try{return plugin.shopService().formatAmount(draft.provider(),draft.price());}
-        catch(RuntimeException unavailable){return draft.price().stripTrailingZeros().toPlainString()+" "+providerLabel(draft.provider())+" (未接続)";}
+        catch(RuntimeException unavailable){return draft.price().stripTrailingZeros().toPlainString()+" ark (未接続)";}
     }
-    private static String providerLabel(String provider){return switch(provider){case "vault"->"Vault経済";case "votingplugin"->"Vote Point";default->provider;};}
     private void reload(Player player){if(!plugin.reloadShopCatalog())throw new IllegalStateException("shop catalog reload failed; previous catalog remains active");
         plugin.getLogger().info("Shop item catalog updated by "+player.getName());}
     private static String safe(Exception error){return error.getMessage()==null?error.getClass().getSimpleName():error.getMessage();}

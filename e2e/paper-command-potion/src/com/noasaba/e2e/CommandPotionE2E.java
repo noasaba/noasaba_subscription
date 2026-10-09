@@ -1,7 +1,5 @@
 package com.noasaba.e2e;
 
-import com.bencodez.votingplugin.VotingPluginHooks;
-import com.bencodez.votingplugin.user.VotingPluginUser;
 import com.noasaba.subscription.SubscriptionPlugin;
 import com.noasaba.subscription.catalog.EntitlementSnapshotCodec;
 import com.noasaba.subscription.catalog.ProductDefinition;
@@ -28,6 +26,7 @@ import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
 import org.bukkit.potion.PotionType;
 import org.bukkit.plugin.Plugin;
+import org.bukkit.plugin.RegisteredServiceProvider;
 import org.bukkit.plugin.java.JavaPlugin;
 import net.luckperms.api.LuckPerms;
 import net.luckperms.api.LuckPermsProvider;
@@ -40,6 +39,7 @@ import java.io.DataOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.lang.reflect.Proxy;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
@@ -59,15 +59,19 @@ import java.util.zip.GZIPInputStream;
 /** Test-only Paper STAGING probe. Never install this plugin on production. */
 public final class CommandPotionE2E extends JavaPlugin {
     private static final String ITEM_ARGUMENT = "minecraft:potion[minecraft:potion_contents={potion:\"minecraft:awkward\",custom_color:2730925,custom_effects:[{id:\"minecraft:haste\",amplifier:2,duration:1200,ambient:false,show_particles:true,show_icon:true},{id:\"minecraft:speed\",amplifier:1,duration:600,ambient:true,show_particles:false,show_icon:true}]},minecraft:custom_name='{\"text\":\"Command Tonic\"}',minecraft:custom_data={noasaba_probe:{marker:\"opaque-preserve\",number:42}}]";
+    private static final double ARK_EPSILON = 0.000001;
     private UUID buyer;
     private UUID homeBuyer;
     private String productId;
-    private int pricePoints;
+    private double priceArk;
     private String homeProductId;
     private File phaseFile;
     private File expectedBytesFile;
     private File backupDirectory;
     private SubscriptionPlugin subscription;
+    private Object arkEconomy;
+    private Method economyBalance;
+    private Method economyDeposit;
     private byte[] expectedPaperBytes;
     private final AtomicBoolean saveDataCalled = new AtomicBoolean();
     private final AtomicInteger inventoryInsertions = new AtomicInteger();
@@ -107,27 +111,65 @@ public final class CommandPotionE2E extends JavaPlugin {
         productId = getConfig().getString("product-id", "command_potion_e2e");
         if (productId == null || !productId.matches("[a-z0-9_-]{1,64}"))
             throw new IllegalArgumentException("product-id must match [a-z0-9_-]{1,64}");
-        pricePoints = getConfig().getInt("price-points", 3);
-        if (pricePoints < 1) throw new IllegalArgumentException("price-points must be positive");
+        priceArk = getConfig().getDouble("price-ark", 3.0);
+        if (!Double.isFinite(priceArk) || priceArk <= 0) throw new IllegalArgumentException("price-ark must be positive");
         homeProductId = getConfig().getString("home-product-id", "home_3").strip();
         if (homeProductId.isEmpty()) throw new IllegalArgumentException("home-product-id is required");
+    }
+
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    private void resolveArkEconomy() throws Exception {
+        Plugin vault = Bukkit.getPluginManager().getPlugin("Vault");
+        if (vault == null || !vault.isEnabled()) throw new IllegalStateException("Vault is unavailable");
+        Class<?> economyType = Class.forName("net.milkbowl.vault.economy.Economy", true, vault.getClass().getClassLoader());
+        RegisteredServiceProvider<?> registration = Bukkit.getServicesManager().getRegistration((Class) economyType);
+        if (registration == null || registration.getProvider() == null)
+            throw new IllegalStateException("Vault has no registered Ark Economy provider");
+        arkEconomy = registration.getProvider();
+        economyBalance = economyType.getMethod("getBalance", OfflinePlayer.class);
+        economyDeposit = economyType.getMethod("depositPlayer", OfflinePlayer.class, double.class);
+    }
+
+    private double arkBalance(UUID playerId) throws Exception {
+        if (arkEconomy == null || economyBalance == null) throw new IllegalStateException("Vault Ark Economy is not initialized");
+        Object value = economyBalance.invoke(arkEconomy, Bukkit.getOfflinePlayer(playerId));
+        if (!(value instanceof Number number) || !Double.isFinite(number.doubleValue()))
+            throw new IllegalStateException("Vault returned an invalid Ark balance: " + value);
+        return number.doubleValue();
+    }
+
+    private void depositArk(UUID playerId, double amount) throws Exception {
+        if (arkEconomy == null || economyDeposit == null) throw new IllegalStateException("Vault Ark Economy is not initialized");
+        Object response = economyDeposit.invoke(arkEconomy, Bukkit.getOfflinePlayer(playerId), amount);
+        if (response == null) throw new IllegalStateException("Vault returned no response to the Ark deposit");
+        Object success = response.getClass().getMethod("transactionSuccess").invoke(response);
+        if (!Boolean.TRUE.equals(success)) throw new IllegalStateException("Vault Ark deposit failed: " + response);
+    }
+
+    private static void assertArkDelta(double before, double after, double expected, String label) {
+        assertArkBalance(before - expected, after, label);
+    }
+
+    private static void assertArkBalance(double expected, double actual, String label) {
+        if (Math.abs(expected - actual) > ARK_EPSILON)
+            throw new IllegalStateException(label + " mismatch; expected=" + expected + ", actual=" + actual);
     }
 
     private void startPhase() {
         try {
             Plugin raw = Bukkit.getPluginManager().getPlugin("NoasabaSubscription");
             if (!(raw instanceof SubscriptionPlugin plugin)) throw new IllegalStateException("NoasabaSubscription API is unavailable");
-            if (VotingPluginHooks.getInstance() == null) throw new IllegalStateException("VotingPlugin API is unavailable");
+            resolveArkEconomy();
             subscription = plugin;
             String[] phase = readPhase();
             if (phase.length == 0) {
                 createPurchaseAndDeliver();
-            } else if (phase[0].equals("PASS_FIRST")) {
+            } else if (phase[0].equals("PASS_FIRST_ARK")) {
                 verifyAfterRestart(phase);
-            } else if (phase[0].equals("PASS_RESTART")) {
+            } else if (phase[0].equals("PASS_RESTART_ARK")) {
                 verifyPlaceholdersAfterRestart(phase);
-            } else if (phase[0].equals("PASS_PAPI")) {
-                getLogger().info("PASS_PAPI already recorded; probe will not create another order or credit points.");
+            } else if (phase[0].equals("PASS_PAPI_ARK")) {
+                getLogger().info("PASS_PAPI_ARK already recorded; probe will not create another order or credit Ark.");
                 Bukkit.getPluginManager().disablePlugin(this);
             } else {
                 throw new IllegalStateException("Safe stop at phase " + phase[0]
@@ -159,19 +201,18 @@ public final class CommandPotionE2E extends JavaPlugin {
 
         // Durable fail-closed marker is written before any currency API call. A restarted RUNNING probe never retries.
         writePhase("RUNNING");
-        VotingPluginUser user = VotingPluginHooks.getInstance().getUserManager().getVotingPluginUser(buyer);
-        Bukkit.getScheduler().runTaskAsynchronously(this, () -> fundAndPurchase(user, product));
+        fundAndPurchase(product);
     }
 
-    private void fundAndPurchase(VotingPluginUser user, ShopProduct product) {
+    private void fundAndPurchase(ShopProduct product) {
         try {
-            int initialBalance = user.getPoints();
-            user.addPoints(10);
-            int fundedBalance = user.getPoints();
-            if (fundedBalance - initialBalance != 10)
-                throw new IllegalStateException("VotingPlugin API credit mismatch: before=" + initialBalance + ", after=" + fundedBalance);
-            if (fundedBalance < pricePoints)
-                throw new IllegalStateException("funded Vote Point balance is below the configured product price");
+            double initialBalance = arkBalance(buyer);
+            double fundingAmount = Math.max(10.0, product.price().doubleValue() + 1.0);
+            depositArk(buyer, fundingAmount);
+            double fundedBalance = arkBalance(buyer);
+            assertArkBalance(initialBalance + fundingAmount, fundedBalance, "item buyer Ark funding");
+            if (fundedBalance + ARK_EPSILON < product.price().doubleValue())
+                throw new IllegalStateException("funded Ark balance is below the configured product price");
 
             subscription.shopService().purchase(buyer, productId, product.revision())
                     .whenComplete((order, error) -> Bukkit.getScheduler().runTask(this, () -> {
@@ -179,11 +220,10 @@ public final class CommandPotionE2E extends JavaPlugin {
                         try {
                             if (order.state() != ShopOrderState.DELIVERY_PENDING)
                                 throw new IllegalStateException("paid order state=" + order.state());
-                            int afterDebit = user.getPoints();
-                            if (fundedBalance - afterDebit != pricePoints)
-                                throw new IllegalStateException("expected one " + pricePoints + "-point debit; funded=" + fundedBalance + ", after=" + afterDebit);
+                            double afterDebit = arkBalance(buyer);
+                            assertArkDelta(fundedBalance, afterDebit, product.price().doubleValue(), "item purchase Ark debit");
                             assertBytes(expectedPaperBytes, serializeAsBytes(subscription.shopService().item(order)), "persisted SQLite order snapshot");
-                            getLogger().info("PASS VotingPlugin API: credited 10 and debited " + pricePoints + " Vote Points once.");
+                            getLogger().info("PASS Vault Ark: funded a disposable account and debited " + product.price().toPlainString() + " ark once.");
                             subscription.deliverShopOrder(fakePlayer(null, true), order.orderId());
                             pollDelivery(order.orderId(), afterDebit);
                         } catch (Throwable failure) {
@@ -191,7 +231,7 @@ public final class CommandPotionE2E extends JavaPlugin {
                         }
                     }));
         } catch (Throwable error) {
-            fail("VotingPlugin API", error);
+            fail("Vault Ark economy", error);
         }
     }
 
@@ -276,15 +316,15 @@ public final class CommandPotionE2E extends JavaPlugin {
         yaml.set("products." + productId + ".item", productId);
         yaml.set("products." + productId + ".category", "e2e_potions");
         yaml.set("products." + productId + ".order", 999);
-        yaml.set("products." + productId + ".provider", "votingplugin");
-        yaml.set("products." + productId + ".price", pricePoints);
+        yaml.set("products." + productId + ".provider", "vault");
+        yaml.set("products." + productId + ".price", priceArk);
         yaml.set("products." + productId + ".quantity", 1);
         yaml.set("products." + productId + ".display.name", "Command Tonic E2E");
         yaml.set("products." + productId + ".display.description", List.of("Parsed by Paper ItemArgument"));
         atomicWrite(productsFile.toPath(), yaml.saveToString().getBytes(StandardCharsets.UTF_8));
     }
 
-    private void pollDelivery(String orderId, int balanceAfterDebit) {
+    private void pollDelivery(String orderId, double balanceAfterDebit) {
         AtomicInteger attempts = new AtomicInteger();
         AtomicBoolean readInFlight = new AtomicBoolean();
         Bukkit.getScheduler().runTaskTimer(this, task -> {
@@ -307,7 +347,7 @@ public final class CommandPotionE2E extends JavaPlugin {
                         assertBytes(expectedPaperBytes, serializeAsBytes(actual), "item passed to PlayerInventory.addItem");
                         if (inventoryInsertions.get() != 1 || !saveDataCalled.get())
                             throw new IllegalStateException("insertions=" + inventoryInsertions + ", Player.saveData called=" + saveDataCalled);
-                        getLogger().info("PASS potion order first phase: command parse -> capture -> catalog -> Vote Point debit -> order -> proxy delivery. order=" + orderId);
+                        getLogger().info("PASS potion order first phase: command parse -> capture -> catalog -> Ark debit -> order -> proxy delivery. order=" + orderId);
                         purchaseHomePlan(orderId, balanceAfterDebit);
                     } catch (Throwable failure) {
                         fail("delivery verification", failure);
@@ -322,29 +362,24 @@ public final class CommandPotionE2E extends JavaPlugin {
     }
 
     private void verifyAfterRestart(String[] phase) throws Exception {
-        if (phase.length != 6) throw new IllegalStateException("PASS_FIRST marker is incomplete");
+        if (phase.length != 6) throw new IllegalStateException("PASS_FIRST_ARK marker is incomplete");
         String orderId = phase[1];
-        int expectedBalance = Integer.parseInt(phase[2]);
+        double expectedBalance = Double.parseDouble(phase[2]);
         UUID expectedHomeBuyer = UUID.fromString(phase[3]);
-        int expectedHomeBalance = Integer.parseInt(phase[4]);
+        double expectedHomeBalance = Double.parseDouble(phase[4]);
         long expectedHomeExpiry = Long.parseLong(phase[5]);
         expectedPaperBytes = Base64.getDecoder().decode(Files.readString(expectedBytesFile.toPath(), StandardCharsets.UTF_8).strip());
         ShopProduct product = subscription.shopService().catalog().products().get(productId);
         if (product == null) throw new IllegalStateException("test product did not reload after clean restart");
         assertBytes(expectedPaperBytes, serializeAsBytes(product.item()), "catalog after clean restart");
 
-        VotingPluginUser user = VotingPluginHooks.getInstance().getUserManager().getVotingPluginUser(buyer);
-        VotingPluginUser homeUser = VotingPluginHooks.getInstance().getUserManager().getVotingPluginUser(expectedHomeBuyer);
-        Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
-            try {
-                int balance = user.getPoints();
-                if (balance != expectedBalance)
-                    throw new IllegalStateException("Vote Point balance changed across restart; expected=" + expectedBalance + ", actual=" + balance);
-                int homeBalance = homeUser.getPoints();
-                if (homeBalance != expectedHomeBalance)
-                    throw new IllegalStateException("Home buyer Vote Point balance changed across restart; expected=" + expectedHomeBalance + ", actual=" + homeBalance);
-                verifyHomeSubscription(expectedHomeBuyer, expectedHomeExpiry, true).whenComplete((ignored, homeError) -> {
-                    if (homeError != null) { fail("Home contract restart", homeError); return; }
+        try {
+            double balance = arkBalance(buyer);
+            assertArkBalance(expectedBalance, balance, "item buyer Ark balance after restart");
+            double homeBalance = arkBalance(expectedHomeBuyer);
+            assertArkBalance(expectedHomeBalance, homeBalance, "Home buyer Ark balance after restart");
+            verifyHomeSubscription(expectedHomeBuyer, expectedHomeExpiry, true).whenComplete((ignored, homeError) -> {
+                if (homeError != null) { fail("Home contract restart", homeError); return; }
                 subscription.shopService().get(orderId).whenComplete((order, error) -> Bukkit.getScheduler().runTask(this, () -> {
                     try {
                         if (error != null) throw new IllegalStateException("persisted order could not be read", error);
@@ -355,22 +390,21 @@ public final class CommandPotionE2E extends JavaPlugin {
                         if (!subscription.reloadShopCatalog()) throw new IllegalStateException("original catalog did not reload after cleanup");
                         if (subscription.shopService().catalog().products().containsKey(productId))
                             throw new IllegalStateException("temporary product remained visible after cleanup");
-                        writePhase("PASS_RESTART", orderId, Integer.toString(balance), expectedHomeBuyer.toString(),
-                                Integer.toString(homeBalance), Long.toString(expectedHomeExpiry));
-                        getLogger().info("PASS restart: item catalog/order and Home contract/expiry/LuckPerms entitlement survived; both Vote Point balances stayed unchanged; original item catalog restored; order=" + orderId);
+                        writePhase("PASS_RESTART_ARK", orderId, Double.toString(balance), expectedHomeBuyer.toString(),
+                                Double.toString(homeBalance), Long.toString(expectedHomeExpiry));
+                        getLogger().info("PASS_RESTART_ARK: item catalog/order and Home contract/expiry/LuckPerms entitlement survived; both Ark balances stayed unchanged; original item catalog restored; order=" + orderId);
                     } catch (Throwable failure) {
                         fail("restart verification", failure);
                     }
                 }));
-                });
-            } catch (Throwable error) {
-                fail("restart VotingPlugin balance", error);
-            }
-        });
+            });
+        } catch (Throwable error) {
+            fail("restart Ark balance", error);
+        }
     }
 
     private void verifyPlaceholdersAfterRestart(String[] phase) throws Exception {
-        if (phase.length != 6) throw new IllegalStateException("PASS_RESTART marker is incomplete");
+        if (phase.length != 6) throw new IllegalStateException("PASS_RESTART_ARK marker is incomplete");
         UUID playerId = UUID.fromString(phase[3]);
         long expectedExpiry = Long.parseLong(phase[5]);
         subscription.refreshPlaceholderView(playerId);
@@ -399,7 +433,7 @@ public final class CommandPotionE2E extends JavaPlugin {
                             + ", expiry=" + expiry + ", remaining=" + remaining
                             + ", auto_renew=" + autoRenew + ", next_plan=" + nextPlan);
                 }
-                phase[0] = "PASS_PAPI";
+                phase[0] = "PASS_PAPI_ARK";
                 writePhase(phase);
                 task.cancel();
                 getLogger().info("PASS PlaceholderAPI (PAPI 2.12.3 parser): plan, status, expiry, remaining, auto_renew, and next_plan match the persisted HOME_3 contract.");
@@ -417,7 +451,7 @@ public final class CommandPotionE2E extends JavaPlugin {
                 .invoke(null, player, placeholder);
     }
 
-    private void purchaseHomePlan(String orderId, int itemBalance) {
+    private void purchaseHomePlan(String orderId, double itemBalance) {
         try {
             ProductDefinition plan = subscription.service().catalog().products().get(homeProductId);
             if (plan == null || !plan.enabled() || !plan.purchasable() || !plan.groupId().equals("homes"))
@@ -425,54 +459,46 @@ public final class CommandPotionE2E extends JavaPlugin {
             int homeCap = plan.entitlements().stream().filter(e -> e.type().equals("huskhomes-home-limit"))
                     .map(e -> Integer.parseInt(e.values().get("limit"))).findFirst().orElseThrow(
                             () -> new IllegalStateException("Home product does not grant a Home limit"));
-            if (homeCap != 3) throw new IllegalStateException("expected HOME_3 total cap of 3, actual=" + homeCap);
+            if (homeCap != 6) throw new IllegalStateException("expected Home +3 total cap of 6, actual=" + homeCap);
 
-            VotingPluginUser user = VotingPluginHooks.getInstance().getUserManager().getVotingPluginUser(homeBuyer);
-            Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
-                try {
-                    int initialBalance = user.getPoints();
-                    user.addPoints(10);
-                    int fundedBalance = user.getPoints();
-                    if (fundedBalance - initialBalance != 10)
-                        throw new IllegalStateException("Home buyer API credit mismatch: before=" + initialBalance + ", after=" + fundedBalance);
-                    if (fundedBalance < plan.price())
-                        throw new IllegalStateException("Home buyer funded Vote Point balance is below the configured plan price");
-                    subscription.service().purchase(homeBuyer, homeProductId, plan.revision()).whenComplete((message, error) -> {
-                        if (error != null) { fail("Home subscription purchase", error); return; }
-                        if (message == null || !message.startsWith("購入しました:")) {
-                            fail("Home subscription purchase", new IllegalStateException("purchase result=" + message));
-                            return;
-                        }
-                        subscription.service().getSubscriptions(homeBuyer).whenComplete((subscriptions, readError) -> {
-                            if (readError != null) { fail("Home subscription read", readError); return; }
-                            try {
-                                Subscription saved = subscriptions.stream().filter(s -> s.groupId().equals("homes"))
-                                        .findFirst().orElseThrow(() -> new IllegalStateException("Home subscription row was not saved"));
-                                if (!saved.status().name().equals("ACTIVE") || !saved.productId().equals(homeProductId))
-                                    throw new IllegalStateException("Home subscription status/product=" + saved.status() + "/" + saved.productId());
-                                int actualHomeCap = EntitlementSnapshotCodec.decode(saved.entitlementsSnapshot()).stream()
-                                        .filter(e -> e.type().equals("huskhomes-home-limit"))
-                                        .map(e -> Integer.parseInt(e.values().get("limit"))).findFirst().orElseThrow();
-                                if (actualHomeCap != 3) throw new IllegalStateException("saved Home cap=" + actualHomeCap);
-                                Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
-                                    try {
-                                        int afterDebit = user.getPoints();
-                                        if (fundedBalance - afterDebit != plan.price())
-                                            throw new IllegalStateException("expected exactly one Home-plan debit of " + plan.price() + "; before=" + fundedBalance + ", after=" + afterDebit);
-                                        verifyHomeLuckPerms(homeBuyer, saved.periodEnd()).whenComplete((ignored, lpError) -> {
-                                            if (lpError != null) { fail("Home LuckPerms projection", lpError); return; }
-                                            try {
-                                                writePhase("PASS_FIRST", orderId, Integer.toString(itemBalance), homeBuyer.toString(),
-                                                        Integer.toString(afterDebit), Long.toString(saved.periodEnd()));
-                                                getLogger().info("PASS Home subscription: one VotingPlugin debit, ACTIVE SQLite contract, total Home cap=3 snapshot, and expiring LuckPerms projection; uuid=" + homeBuyer);
-                                            } catch (IOException writeError) { fail("Home first-phase marker", writeError); }
-                                        });
-                                    } catch (Throwable failure) { fail("Home debit verification", failure); }
-                                });
-                            } catch (Throwable failure) { fail("Home subscription verification", failure); }
+            double initialBalance = arkBalance(homeBuyer);
+            double fundingAmount = Math.max(10.0, plan.price() + 1.0);
+            depositArk(homeBuyer, fundingAmount);
+            double fundedBalance = arkBalance(homeBuyer);
+            assertArkBalance(initialBalance + fundingAmount, fundedBalance, "Home buyer Ark funding");
+            if (fundedBalance + ARK_EPSILON < plan.price())
+                throw new IllegalStateException("Home buyer funded Ark balance is below the configured plan price");
+            subscription.service().purchase(homeBuyer, homeProductId, plan.revision()).whenComplete((message, error) -> {
+                if (error != null) { fail("Home subscription purchase", error); return; }
+                if (message == null || !message.startsWith("購入しました:")) {
+                    fail("Home subscription purchase", new IllegalStateException("purchase result=" + message));
+                    return;
+                }
+                subscription.service().getSubscriptions(homeBuyer).whenComplete((subscriptions, readError) -> {
+                    if (readError != null) { fail("Home subscription read", readError); return; }
+                    try {
+                        Subscription saved = subscriptions.stream().filter(s -> s.groupId().equals("homes"))
+                                .findFirst().orElseThrow(() -> new IllegalStateException("Home subscription row was not saved"));
+                        if (!saved.status().name().equals("ACTIVE") || !saved.productId().equals(homeProductId))
+                            throw new IllegalStateException("Home subscription status/product=" + saved.status() + "/" + saved.productId());
+                        int actualHomeCap = EntitlementSnapshotCodec.decode(saved.entitlementsSnapshot()).stream()
+                                .filter(e -> e.type().equals("huskhomes-home-limit"))
+                                .map(e -> Integer.parseInt(e.values().get("limit"))).findFirst().orElseThrow();
+                        if (actualHomeCap != 6) throw new IllegalStateException("saved Home cap=" + actualHomeCap);
+                        verifyHomeLuckPerms(homeBuyer, saved.periodEnd()).whenComplete((ignored, lpError) -> {
+                            if (lpError != null) { fail("Home LuckPerms projection", lpError); return; }
+                            Bukkit.getScheduler().runTask(this, () -> {
+                                try {
+                                    double afterDebit = arkBalance(homeBuyer);
+                                    assertArkDelta(fundedBalance, afterDebit, plan.price(), "Home plan Ark debit");
+                                    writePhase("PASS_FIRST_ARK", orderId, Double.toString(itemBalance), homeBuyer.toString(),
+                                            Double.toString(afterDebit), Long.toString(saved.periodEnd()));
+                                    getLogger().info("PASS Home subscription: one Ark debit, ACTIVE SQLite contract, total Home cap=6 snapshot, and expiring LuckPerms projection; uuid=" + homeBuyer);
+                                } catch (Throwable failure) { fail("Home debit verification", failure); }
+                            });
                         });
-                    });
-                } catch (Throwable error) { fail("Home VotingPlugin API", error); }
+                    } catch (Throwable failure) { fail("Home subscription verification", failure); }
+                });
             });
         } catch (Throwable error) {
             fail("Home setup", error);
@@ -492,7 +518,7 @@ public final class CommandPotionE2E extends JavaPlugin {
             int actualCap = EntitlementSnapshotCodec.decode(home.entitlementsSnapshot()).stream()
                     .filter(e -> e.type().equals("huskhomes-home-limit"))
                     .map(e -> Integer.parseInt(e.values().get("limit"))).findFirst().orElseThrow();
-            if (actualCap != 3) throw new IllegalStateException("Home entitlement snapshot total cap=" + actualCap);
+            if (actualCap != 6) throw new IllegalStateException("Home entitlement snapshot total cap=" + actualCap);
             return verifyHomeLuckPerms(player, home.periodEnd());
         });
     }
@@ -502,7 +528,7 @@ public final class CommandPotionE2E extends JavaPlugin {
         String groupName = managedGroup(player);
         return luckPerms.getUserManager().loadUser(player).thenCombine(luckPerms.getGroupManager().loadGroup(groupName), (user, optionalGroup) -> {
             Group group = optionalGroup.orElseThrow(() -> new IllegalStateException("UUID-managed LuckPerms group is missing: " + groupName));
-            String expectedPermission = "huskhomes.max_homes.3";
+            String expectedPermission = "huskhomes.max_homes.6";
             boolean projected = group.getNodes().stream().filter(PermissionNode.class::isInstance)
                     .map(PermissionNode.class::cast).anyMatch(node -> node.getKey().equals(expectedPermission)
                             && node.getExpiry() != null

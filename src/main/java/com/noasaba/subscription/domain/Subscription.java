@@ -21,7 +21,7 @@ public record Subscription(String subscriptionId, UUID playerId, String groupId,
                         long periodStart, long periodEnd, boolean autoRenew,
                         String nextPlanId, int agreedPrice, int termsVersion,
                         String lastFailure, long createdAt, long updatedAt) {
-        this(stableId(playerId), playerId, "homes", planId, "legacy-v2", "votingplugin", agreedPrice,
+        this(stableId(playerId), playerId, "homes", planId, "legacy-v2", "vault", agreedPrice,
                 Math.max(0, periodEnd - periodStart), "", "legacy", status, periodStart, periodEnd,
                 autoRenew, nextPlanId, null, null, termsVersion, lastFailure, createdAt, updatedAt);
     }

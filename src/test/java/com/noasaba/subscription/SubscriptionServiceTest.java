@@ -1,8 +1,9 @@
 package com.noasaba.subscription;
 
 import com.noasaba.subscription.domain.*;
+import com.noasaba.subscription.billing.BillingProvider;
+import com.noasaba.subscription.billing.BillingResult;
 import com.noasaba.subscription.integration.EntitlementGateway;
-import com.noasaba.subscription.integration.VotePointGateway;
 import com.noasaba.subscription.service.SubscriptionService;
 import com.noasaba.subscription.storage.Database;
 import com.noasaba.subscription.storage.OperationRepository;
@@ -40,7 +41,7 @@ class SubscriptionServiceTest {
             // Simulate /homesub reload while the first debit is still pending.
             service.updatePlans(Map.of("home_2",new SubscriptionPlan("home_2",true,30,20,2,0)));
             CompletableFuture<String> second=service.purchase(player,"home_2");
-            assertTrue(votes.debitStarted.await(5,TimeUnit.SECONDS)); votes.completeDebit.complete(VotePointGateway.DebitResult.DEBITED);
+            assertTrue(votes.debitStarted.await(5,TimeUnit.SECONDS)); votes.completeDebit.complete(BillingResult.SUCCESS);
             assertTrue(first.get(5,TimeUnit.SECONDS).contains("購入"));
             assertTrue(second.get(5,TimeUnit.SECONDS).contains("現在と同等以上"));
             assertEquals(1,votes.debits.get()); assertEquals(1,lp.grants.get());
@@ -100,7 +101,7 @@ class SubscriptionServiceTest {
             OperationRepository operations=new OperationRepository(db);
             operations.insert(new BillingOperation("other-player-ambiguous",resolvedPlayer,"PURCHASE","home_2",10,
                     BillingOperationState.AMBIGUOUS,now,now,"DEBIT_RESULT_UNKNOWN",null));
-            service.adminResolveAmbiguousPayment("other-player-ambiguous","charged",UUID.randomUUID(),"test-admin","VotingPlugin player record confirms debit")
+            service.adminResolveAmbiguousPayment("other-player-ambiguous","charged",UUID.randomUUID(),"test-admin","Ark economy record confirms debit")
                     .get(5,TimeUnit.SECONDS);
 
             assertEquals(BillingOperationState.COMPLETED,operations.get("other-player-ambiguous").orElseThrow().state());
@@ -108,7 +109,7 @@ class SubscriptionServiceTest {
             assertEquals(BillingOperationState.DEBITTING,live.state(),"targeted admin recovery must not mutate a different player's in-flight debit");
             assertFalse(livePurchase.isDone());
 
-            votes.completeDebit.complete(VotePointGateway.DebitResult.DEBITED);
+            votes.completeDebit.complete(BillingResult.SUCCESS);
             assertTrue(livePurchase.get(5,TimeUnit.SECONDS).contains("購入"));
             assertEquals(1,votes.debits.get());
         }
@@ -160,7 +161,7 @@ class SubscriptionServiceTest {
     @Test void paidPendingEntitlementBlocksASecondDebit() throws Exception {
         FakeVotes votes=new FakeVotes(50);FakeEntitlements lp=new FakeEntitlements();UUID player=UUID.randomUUID();long now=System.currentTimeMillis();
         try(Database db=new Database(temp.toFile())){
-            new SubscriptionRepository(db).save(new Subscription("paid-pending",player,"homes","home_2","legacy-v2","votingplugin",10,30L*86_400_000L,"","",
+            new SubscriptionRepository(db).save(new Subscription("paid-pending",player,"homes","home_2","legacy-v2","vault",10,30L*86_400_000L,"","",
                     SubscriptionStatus.PAID_PENDING_ENTITLEMENT,now,now+30L*86_400_000L,true,null,null,null,1,null,now,now));
             String message=service(db,votes,lp).purchase(player,"home_2").get(5,TimeUnit.SECONDS);
             assertTrue(message.contains("未解決の決済結果"));assertEquals(0,votes.debits.get());
@@ -171,7 +172,7 @@ class SubscriptionServiceTest {
         FakeVotes votes=new FakeVotes(50);FakeEntitlements lp=new FakeEntitlements();UUID player=UUID.randomUUID();long now=System.currentTimeMillis();
         try(Database db=new Database(temp.toFile())){
             ShopOrderRepository shop=new ShopOrderRepository(db);
-            var order=new ShopOrder("shop-ambiguous",player,"potion","r1","votingplugin",5,ShopOrderState.PREPARED,"item",now,now,null);
+            var order=new ShopOrder("shop-ambiguous",player,"potion","r1","vault",5,ShopOrderState.PREPARED,"item",now,now,null);
             assertTrue(shop.insert(order));shop.transition(order.orderId(),java.util.Set.of(ShopOrderState.PREPARED),ShopOrderState.DEBITTING,null);
             shop.transition(order.orderId(),java.util.Set.of(ShopOrderState.DEBITTING),ShopOrderState.AMBIGUOUS,"DEBIT_TIMEOUT");
             String message=service(db,votes,lp).purchase(player,"home_2").get(5,TimeUnit.SECONDS);
@@ -184,7 +185,7 @@ class SubscriptionServiceTest {
         FakeVotes votes=new FakeVotes(50);FakeEntitlements lp=new FakeEntitlements();UUID player=UUID.randomUUID();long now=System.currentTimeMillis();
         try(Database db=new Database(temp.toFile())){
             ShopOrderRepository shop=new ShopOrderRepository(db);
-            var order=new ShopOrder("shop-ambiguous-renewal",player,"potion","r1","votingplugin",5,ShopOrderState.PREPARED,"item",now,now,null);
+            var order=new ShopOrder("shop-ambiguous-renewal",player,"potion","r1","vault",5,ShopOrderState.PREPARED,"item",now,now,null);
             assertTrue(shop.insert(order));shop.transition(order.orderId(),java.util.Set.of(ShopOrderState.PREPARED),ShopOrderState.DEBITTING,null);
             shop.transition(order.orderId(),java.util.Set.of(ShopOrderState.DEBITTING),ShopOrderState.AMBIGUOUS,"DEBIT_TIMEOUT");
             long expiredAt=now-1;
@@ -243,9 +244,9 @@ class SubscriptionServiceTest {
         String metadata=now+"|"+end+"|86400000|true|"+b64("")+"|"+b64("terms-v1");
         try(Database db=new Database(temp.toFile())){
             OperationRepository operations=new OperationRepository(db);
-            operations.insert(new BillingOperation("paid-before-admin-expiry",player,subscriptionId,"homes","home_2","r1","votingplugin",
+            operations.insert(new BillingOperation("paid-before-admin-expiry",player,subscriptionId,"homes","home_2","r1","vault",
                     "PURCHASE",10,BillingOperationState.ENTITLEMENT_PENDING,now,now,"ENTITLEMENT_RETRY_REQUIRED",metadata));
-            new SubscriptionRepository(db).save(new Subscription(subscriptionId,player,"homes","home_2","r1","votingplugin",10,
+            new SubscriptionRepository(db).save(new Subscription(subscriptionId,player,"homes","home_2","r1","vault",10,
                     86_400_000L,"","terms-v1",SubscriptionStatus.PAID_PENDING_ENTITLEMENT,now,end,true,null,null,null,1,null,now,now));
             SubscriptionService service=service(db,votes,lp);
 
@@ -293,13 +294,13 @@ class SubscriptionServiceTest {
         return new SubscriptionService(db,votes,lp,Map.of("home_2",new SubscriptionPlan("home_2",true,30,10,2,0)),1);
     }
     private static String b64(String value){return Base64.getUrlEncoder().withoutPadding().encodeToString(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));}
-    private static final class FakeVotes implements VotePointGateway {
+    private static final class FakeVotes implements BillingProvider {
         final int balance; final AtomicInteger debits=new AtomicInteger(); final CountDownLatch debitStarted=new CountDownLatch(1);
-        final CompletableFuture<DebitResult> completeDebit=new CompletableFuture<>(); boolean holdDebit; boolean ignoreBalanceRead;
+        final CompletableFuture<BillingResult> completeDebit=new CompletableFuture<>(); boolean holdDebit; boolean ignoreBalanceRead;
         FakeVotes(int balance){this.balance=balance;}
-        @Override public CompletableFuture<Integer> balance(UUID player){return CompletableFuture.completedFuture(ignoreBalanceRead?50:balance);}
-        @Override public CompletableFuture<Integer> credit(UUID player,int amount){return CompletableFuture.completedFuture(balance+amount);}
-        @Override public CompletableFuture<DebitResult> debit(UUID player,int amount,String operationId){debits.incrementAndGet();debitStarted.countDown();return holdDebit?completeDebit:CompletableFuture.completedFuture(balance<amount?DebitResult.INSUFFICIENT_FUNDS:DebitResult.DEBITED);}
+        @Override public String id(){return "vault";}
+        @Override public CompletableFuture<Integer> getBalance(UUID player){return CompletableFuture.completedFuture(ignoreBalanceRead?50:balance);}
+        @Override public CompletableFuture<BillingResult> debit(UUID player,int amount,String operationId){debits.incrementAndGet();debitStarted.countDown();return holdDebit?completeDebit:CompletableFuture.completedFuture(balance<amount?BillingResult.INSUFFICIENT_FUNDS:BillingResult.SUCCESS);}
         @Override public boolean isAvailable(){return true;}
     }
     private static final class FakeEntitlements implements EntitlementGateway {

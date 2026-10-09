@@ -7,6 +7,9 @@ import org.bukkit.plugin.RegisteredServiceProvider;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.math.BigDecimal;
+import java.text.DecimalFormat;
+import java.text.DecimalFormatSymbols;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -114,11 +117,11 @@ public final class VaultShopBillingProvider implements ShopBillingProvider {
     @Override
     public String formatAmount(BigDecimal amount) {
         Objects.requireNonNull(amount, "amount");
-        EconomyHandle economy = resolveEconomy();
-        if (economy == null) {
-            throw new IllegalStateException("Vault Economy provider is unavailable");
-        }
-        return economy.format(exactDouble(amount));
+        DecimalFormat formatter = new DecimalFormat("#,##0.######", DecimalFormatSymbols.getInstance(Locale.US));
+        formatter.setGroupingUsed(true);
+        formatter.setMaximumFractionDigits(6);
+        formatter.setMinimumFractionDigits(0);
+        return formatter.format(amount) + " ark";
     }
 
     static boolean supportsAmount(BigDecimal amount, int fractionalDigits) {

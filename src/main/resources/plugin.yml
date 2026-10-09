@@ -3,9 +3,9 @@ version: ${version}
 main: com.noasaba.subscription.SubscriptionPlugin
 api-version: '26.2'
 author: nanosize
-description: 'noasaba / nanosize — subscriptions and durable goods shop'
+description: 'noasaba / nanosize — Ark subscriptions and durable goods shop'
 website: https://noasaba.com
-depend: [HuskHomes, LuckPerms, VotingPlugin]
+depend: [HuskHomes, LuckPerms]
 softdepend: [PlaceholderAPI, Vault]
 commands:
   sub:
@@ -15,7 +15,7 @@ commands:
     description: Compatibility alias for /sub
     usage: /homesub [status|homes [Home名]|auto|renew|admin]
   shop:
-    description: Browse and purchase one-time goods
+    description: Browse Ark Home plans and one-time goods
     usage: /shop [history|claim|search <item name>|admin edit]
 permissions:
   noasaba.subscription.admin:

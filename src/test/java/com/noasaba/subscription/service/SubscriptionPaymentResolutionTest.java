@@ -27,7 +27,7 @@ class SubscriptionPaymentResolutionTest {
         try(Database db=new Database(temp.toFile())){
             OperationRepository operations=new OperationRepository(db);SubscriptionRepository subscriptions=new SubscriptionRepository(db);
             operations.insert(operation(operationId,player,now,"meta",BillingOperationState.AMBIGUOUS));
-            subscriptions.save(new Subscription("subscription-1",player,"homes","home_2","r1","votingplugin",10,86_400_000L,
+            subscriptions.save(new Subscription("subscription-1",player,"homes","home_2","r1","vault",10,86_400_000L,
                     "","terms",SubscriptionStatus.MANUAL_REVIEW,now-86_400_000L,now,false,null,null,null,1,"DEBIT_RESULT_UNKNOWN",now-1,now));
             SubscriptionService service=service(db);
 
@@ -62,7 +62,7 @@ class SubscriptionPaymentResolutionTest {
         }
     }
 
-    @Test void onlyAmbiguousVotingPluginOperationsCanBeResolved() throws Exception {
+    @Test void ambiguousArkOperationsCanBeResolved() throws Exception {
         UUID player=UUID.randomUUID();long now=System.currentTimeMillis();
         try(Database db=new Database(temp.toFile())){
             OperationRepository operations=new OperationRepository(db);
@@ -93,7 +93,7 @@ class SubscriptionPaymentResolutionTest {
         return new SubscriptionService(db,Map.of(),new EmptyEntitlements(),com.noasaba.subscription.catalog.ProductCatalog.empty(),1);
     }
     private static BillingOperation operation(String id,UUID player,long now,String metadata,BillingOperationState state){
-        return new BillingOperation(id,player,"subscription-1","homes","home_2","r1","votingplugin","PURCHASE",10,state,now,now,"DEBIT_RESULT_UNKNOWN",metadata);
+        return new BillingOperation(id,player,"subscription-1","homes","home_2","r1","vault","PURCHASE",10,state,now,now,"DEBIT_RESULT_UNKNOWN",metadata);
     }
     private static String b64(String value){return Base64.getUrlEncoder().withoutPadding().encodeToString(value.getBytes(StandardCharsets.UTF_8));}
     private static Throwable root(Throwable error){while(error.getCause()!=null)error=error.getCause();return error;}

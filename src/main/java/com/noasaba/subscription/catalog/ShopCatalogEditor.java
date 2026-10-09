@@ -60,7 +60,7 @@ public final class ShopCatalogEditor {
             String name=display==null?id:display.getString("name",id);
             List<String> description=display==null?List.of():display.getStringList("description");
             result.add(new Draft(id,itemId,captured,product.getBoolean("enabled",true),product.getString("category","general"),
-                    parsePrice(product.get("price",1)),product.getString("provider","votingplugin"),quantity,product.getInt("order",0),name,description));
+                    parsePrice(product.get("price",1)),"vault",quantity,product.getInt("order",0),name,description));
         }
         result.sort(Comparator.comparingInt(Draft::order).thenComparing(Draft::id));
         return List.copyOf(result);
@@ -82,7 +82,7 @@ public final class ShopCatalogEditor {
         items.set("items."+itemId,encoded);
         ConfigurationSection product=section.createSection(id);
         product.set("enabled",false);product.set("item",itemId);product.set("category","general");
-        product.set("order",section.getKeys(false).size());product.set("provider","votingplugin");
+        product.set("order",section.getKeys(false).size());product.set("provider","vault");
         product.set("price",1);product.set("quantity",1);
         ItemMeta meta=snapshot.getItemMeta();
         String displayName=meta!=null&&meta.hasDisplayName()?meta.getDisplayName():pretty(base);
@@ -163,22 +163,21 @@ public final class ShopCatalogEditor {
 
     public synchronized Draft update(String id,boolean enabled,String category,int price,int quantity,String name,List<String> description)
             throws IOException,InvalidConfigurationException{
-        return update(id,enabled,category,BigDecimal.valueOf(price),"votingplugin",quantity,name,description);
+        return update(id,enabled,category,BigDecimal.valueOf(price),"vault",quantity,name,description);
     }
 
     static void validateFields(String category,BigDecimal price,String provider,int quantity,int maxStackSize,String name,List<String> description){
         if(category==null||!ID.matcher(category).matches())throw new IllegalArgumentException("Category must use lowercase letters, numbers, _ or -");
         if(price==null||price.signum()<=0||price.compareTo(BigDecimal.valueOf(100_000_000))>0||Math.max(0,price.stripTrailingZeros().scale())>6)
             throw new IllegalArgumentException("Price must be greater than 0 and at most 100000000 with no more than 6 decimal places");
-        if(!"votingplugin".equals(provider)&&!"vault".equals(provider))throw new IllegalArgumentException("Provider must be votingplugin or vault");
-        if("votingplugin".equals(provider)&&price.stripTrailingZeros().scale()>0)throw new IllegalArgumentException("Vote Point prices must be whole numbers");
+        if(!"vault".equals(provider))throw new IllegalArgumentException("All products must use Ark billing");
         if(quantity<1||quantity>maxStackSize)throw new IllegalArgumentException("Quantity must be between 1 and "+maxStackSize);
         if(name==null||name.isBlank()||name.length()>128)throw new IllegalArgumentException("Name must contain 1-128 characters");
         if(description==null||description.size()>8||description.stream().anyMatch(line->line==null||line.length()>128))
             throw new IllegalArgumentException("Description supports at most 8 lines of 128 characters");
     }
     static void validateFields(String category,int price,int quantity,int maxStackSize,String name,List<String> description){
-        validateFields(category,BigDecimal.valueOf(price),"votingplugin",quantity,maxStackSize,name,description);
+        validateFields(category,BigDecimal.valueOf(price),"vault",quantity,maxStackSize,name,description);
     }
 
     private static YamlConfiguration load(File file)throws IOException,InvalidConfigurationException{

@@ -46,7 +46,7 @@ class SubscriptionGuiPolicyTest {
 
     private static ProductDefinition product(String id, String group) {
         return new ProductDefinition(id, true, group, id, "CHEST", 0, List.of(),
-                "votingplugin", 10, 30L * 86_400_000L, true, false, List.of(), "revision");
+                "vault", 10, 30L * 86_400_000L, true, false, List.of(), "revision");
     }
 
     private static HomePlanCatalogEditor.Draft homePlan(boolean enabled, int price) {

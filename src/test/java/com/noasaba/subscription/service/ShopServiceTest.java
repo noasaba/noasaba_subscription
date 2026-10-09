@@ -3,7 +3,7 @@ package com.noasaba.subscription.service;
 import com.noasaba.subscription.BukkitTestServer;
 import com.noasaba.subscription.billing.BillingProvider;
 import com.noasaba.subscription.billing.BillingResult;
-import com.noasaba.subscription.billing.VotingPluginShopBillingProvider;
+import com.noasaba.subscription.billing.ShopBillingProvider;
 import com.noasaba.subscription.catalog.ShopCatalog;
 import com.noasaba.subscription.catalog.ShopProduct;
 import com.noasaba.subscription.domain.ShopOrder;
@@ -288,16 +288,24 @@ class ShopServiceTest {
 
     private static Throwable root(Throwable error){while(error.getCause()!=null)error=error.getCause();return error;}
     private ShopService service(Database db,FakeBilling provider,long timeoutMillis){
-        SubscriptionService serialized=new SubscriptionService(db,Map.of("votingplugin",provider),new EmptyEntitlements(),
+        SubscriptionService serialized=new SubscriptionService(db,Map.of("vault",provider),new EmptyEntitlements(),
                 com.noasaba.subscription.catalog.ProductCatalog.empty(),1);
-        ShopService service=new ShopService(db,serialized,Map.of("votingplugin",new VotingPluginShopBillingProvider(provider)),timeoutMillis,item->"captured-item-yaml");
-        ShopProduct product=new ShopProduct("stone","stone","blocks","Stone",List.of(),5,"votingplugin",1,0,"r1",new ItemStack(Material.STONE));
+        ShopBillingProvider arkBilling=new ShopBillingProvider(){
+            @Override public String id(){return "vault";}
+            @Override public boolean isAvailable(){return provider.isAvailable();}
+            @Override public boolean supportsAmount(java.math.BigDecimal amount){return amount.scale()<=0;}
+            @Override public CompletableFuture<java.math.BigDecimal> getBalance(UUID player){return provider.getBalance(player).thenApply(java.math.BigDecimal::valueOf);}
+            @Override public CompletableFuture<BillingResult> debit(UUID player,java.math.BigDecimal amount,String id){return provider.debit(player,amount.intValueExact(),id);}
+            @Override public String formatAmount(java.math.BigDecimal amount){return amount.toPlainString()+" ark";}
+        };
+        ShopService service=new ShopService(db,serialized,Map.of("vault",arkBilling),timeoutMillis,item->"captured-item-yaml");
+        ShopProduct product=new ShopProduct("stone","stone","blocks","Stone",List.of(),5,"vault",1,0,"r1",new ItemStack(Material.STONE));
         service.updateCatalog(new ShopCatalog(Map.of("stone",product),List.of()));return service;
     }
     private static final class FakeBilling implements BillingProvider {
         final int balance;final BillingResult result;final AtomicInteger debits=new AtomicInteger();volatile CompletableFuture<BillingResult> pendingDebit;volatile CompletableFuture<Integer> balanceRequest;
         FakeBilling(int balance,BillingResult result){this.balance=balance;this.result=result;}
-        @Override public String id(){return "votingplugin";}
+        @Override public String id(){return "vault";}
         @Override public boolean isAvailable(){return true;}
         @Override public CompletableFuture<Integer> getBalance(UUID player){return balanceRequest==null?CompletableFuture.completedFuture(balance):balanceRequest;}
         @Override public CompletableFuture<BillingResult> debit(UUID player,int amount,String operationId){debits.incrementAndGet();return pendingDebit==null?CompletableFuture.completedFuture(result):pendingDebit;}

@@ -13,7 +13,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class ProductCatalogTest {
     @TempDir Path temp;
     private ProductDefinition product(String display,int price,long duration,List<EntitlementDefinition> entitlements){
-        return new ProductDefinition("supporter",true,"chat",display,"CHEST",10,List.of(display),"votingplugin",price,duration,true,true,entitlements,null);
+        return new ProductDefinition("supporter",true,"chat",display,"CHEST",10,List.of(display),"vault",price,duration,true,true,entitlements,null);
     }
     @Test void revisionTracksBillingTermsAndEntitlementsButIgnoresDisplay(){
         var permission=new EntitlementDefinition("permission",Map.of("nodes","chat.color"));
@@ -48,16 +48,35 @@ class ProductCatalogTest {
                 products:
                   duplicate:
                     group: chat
-                    billing: {provider: votingplugin, price: 1, period: 30d}
+                    billing: {provider: vault, price: 1, period: 30d}
                   duplicate:
                     group: chat
-                    billing: {provider: votingplugin, price: 2, period: 30d}
+                    billing: {provider: vault, price: 2, period: 30d}
                   valid:
                     group: chat
-                    billing: {provider: votingplugin, price: 3, period: 30d}
+                    billing: {provider: vault, price: 3, period: 30d}
                 """);
-        ProductCatalog catalog=new ProductCatalogLoader(java.util.Set.of("votingplugin"),EntitlementRegistry.builtIns().types()).load(file.toFile());
+        ProductCatalog catalog=new ProductCatalogLoader(java.util.Set.of("vault"),EntitlementRegistry.builtIns().types()).load(file.toFile());
         assertFalse(catalog.products().containsKey("duplicate"));assertTrue(catalog.products().containsKey("valid"));
         assertTrue(catalog.warnings().stream().anyMatch(w->w.contains("duplicate product id")));
+    }
+
+    @Test void legacyVotePointPriceLoadsAsArkWithoutChangingItsNumericAmount() throws Exception {
+        Path file=temp.resolve("legacy-products.yml");
+        Files.writeString(file,"""
+                schema-version: 1
+                products:
+                  home_legacy:
+                    enabled: true
+                    group: homes
+                    display: {name: Home, material: CHEST}
+                    billing: {provider: votingplugin, price: 12, period: 6d}
+                    entitlements:
+                      - {type: huskhomes-home-limit, limit: 5}
+                """);
+        ProductCatalog catalog=new ProductCatalogLoader(java.util.Set.of("vault"),EntitlementRegistry.builtIns().types()).load(file.toFile());
+        assertEquals("vault",catalog.products().get("home_legacy").billingProvider());
+        assertEquals(12,catalog.products().get("home_legacy").price());
+        assertTrue(catalog.warnings().stream().anyMatch(w->w.contains("numeric price is now charged in Ark")));
     }
 }

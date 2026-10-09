@@ -2,8 +2,9 @@ package com.noasaba.subscription.service;
 
 import com.noasaba.subscription.domain.BillingOperationState;
 import com.noasaba.subscription.domain.SubscriptionPlan;
+import com.noasaba.subscription.billing.BillingProvider;
+import com.noasaba.subscription.billing.BillingResult;
 import com.noasaba.subscription.integration.EntitlementGateway;
-import com.noasaba.subscription.integration.VotePointGateway;
 import com.noasaba.subscription.storage.Database;
 import com.noasaba.subscription.storage.OperationRepository;
 import org.junit.jupiter.api.Test;
@@ -28,13 +29,13 @@ class SubscriptionPaymentTimeoutTest {
                     Map.of("home_2",new SubscriptionPlan("home_2",true,30,10,2,0)),1,40);
             String result=service.purchase(player,"home_2").get(5,TimeUnit.SECONDS);
             assertTrue(result.contains("決済結果が不明"));
-            assertEquals(1,votes.debits.get());assertFalse(votes.pending.isCancelled(),"timeout does not cancel VotingPlugin work");
+            assertEquals(1,votes.debits.get());assertFalse(votes.pending.isCancelled(),"timeout does not cancel the Ark economy request");
             var operation=new OperationRepository(db).get(votes.operationId).orElseThrow();
             assertEquals(BillingOperationState.AMBIGUOUS,operation.state());
 
             // A late provider success cannot rewrite the durable ambiguity. A later
             // purchase remains held and cannot issue a second debit.
-            votes.pending.complete(VotePointGateway.DebitResult.DEBITED);
+            votes.pending.complete(BillingResult.SUCCESS);
             String retry=service.purchase(player,"home_2").get(5,TimeUnit.SECONDS);
             assertTrue(retry.contains("未解決の決済結果"));assertTrue(retry.contains("請求していません"));
             assertEquals(1,votes.debits.get());
@@ -55,7 +56,7 @@ class SubscriptionPaymentTimeoutTest {
             assertTrue(root(blocked).getMessage().contains("still running"));
             assertEquals(BillingOperationState.AMBIGUOUS,new OperationRepository(db).get(operationId).orElseThrow().state());
 
-            votes.pending.complete(VotePointGateway.DebitResult.DEBITED);
+            votes.pending.complete(BillingResult.SUCCESS);
             service.adminResolveAmbiguousPayment(operationId,"charged",UUID.randomUUID(),"admin","provider debit request settled successfully")
                     .get(5,TimeUnit.SECONDS);
             assertEquals(BillingOperationState.COMPLETED,new OperationRepository(db).get(operationId).orElseThrow().state());
@@ -86,11 +87,11 @@ class SubscriptionPaymentTimeoutTest {
 
     private static Throwable root(Throwable error){while(error.getCause()!=null)error=error.getCause();return error;}
 
-    private static final class FakeVotes implements VotePointGateway {
-        final AtomicInteger debits=new AtomicInteger();final CompletableFuture<DebitResult> pending=new CompletableFuture<>();volatile String operationId;
-        @Override public CompletableFuture<Integer> balance(UUID player){return CompletableFuture.completedFuture(50);}
-        @Override public CompletableFuture<DebitResult> debit(UUID player,int amount,String id){debits.incrementAndGet();operationId=id;return pending;}
-        @Override public CompletableFuture<Integer> credit(UUID player,int amount){return CompletableFuture.completedFuture(amount);}
+    private static final class FakeVotes implements BillingProvider {
+        final AtomicInteger debits=new AtomicInteger();final CompletableFuture<BillingResult> pending=new CompletableFuture<>();volatile String operationId;
+        @Override public String id(){return "vault";}
+        @Override public CompletableFuture<Integer> getBalance(UUID player){return CompletableFuture.completedFuture(50);}
+        @Override public CompletableFuture<BillingResult> debit(UUID player,int amount,String id){debits.incrementAndGet();operationId=id;return pending;}
         @Override public boolean isAvailable(){return true;}
     }
     private static final class EmptyEntitlements implements EntitlementGateway {

@@ -12,7 +12,7 @@ fi
 STAGING_ROOT="$(cd -- "$STAGING_ROOT" && pwd)"
 
 PAPER_API_JAR="${PAPER_API_JAR:-$STAGING_ROOT/versions/26.2/paper-26.2.jar}"
-VOTING_PLUGIN_JAR="${VOTING_PLUGIN_JAR:-}"
+VAULT_PLUGIN_JAR="${VAULT_PLUGIN_JAR:-}"
 LUCKPERMS_PLUGIN_JAR="${LUCKPERMS_PLUGIN_JAR:-}"
 SUBSCRIPTION_JAR="${SUBSCRIPTION_JAR:-}"
 
@@ -45,7 +45,7 @@ resolve_one() {
 
 require_file "$PAPER_API_JAR"
 SUBSCRIPTION_JAR="$(resolve_one "$SUBSCRIPTION_JAR" 'plugins/noasaba_subscription-*.jar' 'subscription plugin jar')"
-VOTING_PLUGIN_JAR="$(resolve_one "$VOTING_PLUGIN_JAR" 'plugins/VotingPlugin-*.jar' 'VotingPlugin jar')"
+VAULT_PLUGIN_JAR="$(resolve_one "$VAULT_PLUGIN_JAR" 'plugins/Vault*.jar' 'Vault jar')"
 LUCKPERMS_PLUGIN_JAR="$(resolve_one "$LUCKPERMS_PLUGIN_JAR" 'plugins/LuckPerms-*.jar' 'LuckPerms jar')"
 if [[ ! -d "$STAGING_ROOT/libraries" ]]; then
   printf 'Required STAGING libraries directory is missing: %s\n' "$STAGING_ROOT/libraries" >&2
@@ -64,12 +64,12 @@ if ! jar tf "$SUBSCRIPTION_JAR" | grep -q '^com/noasaba/subscription/Subscriptio
   printf 'Subscription jar lacks the expected plugin API class: %s\n' "$SUBSCRIPTION_JAR" >&2
   exit 2
 fi
-if ! jar tf "$VOTING_PLUGIN_JAR" | grep -q '^com/bencodez/votingplugin/VotingPluginHooks.class$'; then
-  printf 'VotingPlugin jar lacks the expected API entry point: %s\n' "$VOTING_PLUGIN_JAR" >&2
+if ! jar tf "$VAULT_PLUGIN_JAR" | grep -q '^net/milkbowl/vault/economy/Economy.class$'; then
+  printf 'Vault jar lacks the expected Economy API entry point: %s\n' "$VAULT_PLUGIN_JAR" >&2
   exit 2
 fi
 
-CLASSPATH="$PAPER_API_JAR:$SUBSCRIPTION_JAR:$VOTING_PLUGIN_JAR:$LUCKPERMS_PLUGIN_JAR"
+CLASSPATH="$PAPER_API_JAR:$SUBSCRIPTION_JAR:$VAULT_PLUGIN_JAR:$LUCKPERMS_PLUGIN_JAR"
 while IFS= read -r -d '' dependency; do
   CLASSPATH="$CLASSPATH:$dependency"
 done < <(find "$STAGING_ROOT/libraries" -type f -name '*.jar' -print0 | sort -z)
@@ -88,6 +88,6 @@ jar --create --file "$OUTPUT_DIR/CommandPotionE2E.jar" -C "$CLASSES_DIR" .
 printf 'Built test-only helper: %s\n' "$OUTPUT_DIR/CommandPotionE2E.jar"
 printf 'Compiled against Paper runtime: %s\n' "$PAPER_API_JAR"
 printf 'Compiled against subscription plugin: %s\n' "$SUBSCRIPTION_JAR"
-printf 'Compiled against VotingPlugin: %s\n' "$VOTING_PLUGIN_JAR"
+printf 'Compiled against Vault: %s\n' "$VAULT_PLUGIN_JAR"
 printf 'Compiled against LuckPerms: %s\n' "$LUCKPERMS_PLUGIN_JAR"
 printf 'No server was started and no STAGING files were changed.\n'

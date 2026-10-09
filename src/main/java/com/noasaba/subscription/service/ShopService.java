@@ -47,10 +47,11 @@ public final class ShopService implements AutoCloseable {
     public ShopBillingProvider billingProvider(String id){return billing.get(id);}
     public CompletableFuture<BigDecimal> getBalance(UUID player,String providerId){
         ShopBillingProvider provider=billing.get(providerId);
-        if(provider==null)return CompletableFuture.failedFuture(new IllegalStateException("決済providerが利用できません"));
+        if(provider==null)return CompletableFuture.failedFuture(new IllegalStateException("Ark決済を利用できません"));
         return bounded(invokeProvider(()->provider.getBalance(player)));
     }
     public String formatAmount(String providerId,BigDecimal amount){
+        if("votingplugin".equals(providerId))return amount.stripTrailingZeros().toPlainString()+" legacy Vote Points";
         ShopBillingProvider provider=billing.get(providerId);
         return provider==null?amount.stripTrailingZeros().toPlainString()+" "+providerId:provider.formatAmount(amount);
     }
@@ -60,7 +61,7 @@ public final class ShopService implements AutoCloseable {
         if (product == null || (revision != null && !revision.equals(product.revision())))
             return CompletableFuture.failedFuture(new IllegalStateException("商品内容が変更されました。最新の商品を確認してください"));
         ShopBillingProvider provider = billing.get(product.billingProvider());
-        if (provider == null) return CompletableFuture.failedFuture(new IllegalStateException("決済providerが利用できません"));
+        if (provider == null) return CompletableFuture.failedFuture(new IllegalStateException("Ark決済を利用できません"));
         final String snapshot;
         try { snapshot=itemEncoder.apply(product.item()); }
         catch (RuntimeException invalid) { return CompletableFuture.failedFuture(invalid); }
@@ -68,7 +69,7 @@ public final class ShopService implements AutoCloseable {
                 ?CompletableFuture.failedFuture(new IllegalStateException("An earlier subscription or shop payment is unresolved; no new payment was started"))
                 :invokeProvider(()->provider.canAccept(product.price()))
                     .thenCompose(available->available?purchaseSerial(player,product,provider,snapshot)
-                            :CompletableFuture.failedFuture(new IllegalStateException("決済providerまたは価格が利用できません")))));
+                            :CompletableFuture.failedFuture(new IllegalStateException("Ark決済または価格が利用できません")))));
     }
 
     private CompletableFuture<ShopOrder> purchaseSerial(UUID player, ShopProduct product, ShopBillingProvider provider, String snapshot) {

@@ -150,7 +150,7 @@ public final class HomePlanAdminGui implements Listener {
             HomePlanCatalogEditor.Draft draft = edit.draft;
             switch (slot) {
                 case 18 -> openList(player);
-                case 4 -> prompt(player, draft, PromptType.PRICE, "価格を0〜100000000の整数で入力してください（0は購入不可）");
+                case 4 -> prompt(player, draft, PromptType.PRICE, "Ark価格を0〜100000000の整数で入力してください（0は購入不可）");
                 case 10 -> update(player, draft, draft.name(), draft.price(), draft.days(), draft.homeLimit() - 1, draft.publicLimit(), draft.autoRenewDefault(), null);
                 case 11 -> prompt(player, draft, PromptType.HOME_LIMIT, "Homeの合計上限を0〜100で入力してください（0はHome枠の付与なし）");
                 case 12 -> update(player, draft, draft.name(), draft.price(), draft.days(), draft.homeLimit() + 1, draft.publicLimit(), draft.autoRenewDefault(), null);
@@ -164,7 +164,7 @@ public final class HomePlanAdminGui implements Listener {
                 case 23 -> update(player, draft, draft.name(), draft.price(), draft.days(), draft.homeLimit(), draft.publicLimit(), !draft.autoRenewDefault(), null);
                 case 24 -> {
                     if (!isPublished(draft) && draft.price() == 0) {
-                        prompt(player, draft, PromptType.PRICE, "公開価格を1〜100000000の整数で入力してください（cancelで中止）");
+                        prompt(player, draft, PromptType.PRICE, "公開Ark価格を1〜100000000の整数で入力してください（cancelで中止）");
                         return;
                     }
                     openToggleConfirm(player, draft, !isPublished(draft));

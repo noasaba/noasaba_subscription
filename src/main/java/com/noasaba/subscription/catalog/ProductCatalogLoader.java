@@ -35,7 +35,7 @@ public final class ProductCatalogLoader {
         for (String id : products.getKeys(false)) {
             if(duplicates.contains(id)){warnings.add("Product "+id+" disabled: duplicate product id");continue;}
             try {
-                ProductDefinition definition = parse(id, products.getConfigurationSection(id));
+                ProductDefinition definition = parse(id, products.getConfigurationSection(id), warnings);
                 parsed.put(id, definition);
             } catch (IllegalArgumentException invalid) {
                 warnings.add("Product " + id + " disabled: " + invalid.getMessage());
@@ -53,7 +53,7 @@ public final class ProductCatalogLoader {
         Set<String> duplicates=new HashSet<>();counts.forEach((id,count)->{if(count>1)duplicates.add(id);});return duplicates;
     }
 
-    private ProductDefinition parse(String id, ConfigurationSection section) {
+    private ProductDefinition parse(String id, ConfigurationSection section, List<String> warnings) {
         if (!ID.matcher(id).matches()) throw new IllegalArgumentException("invalid product id");
         if (section == null) throw new IllegalArgumentException("definition must be a section");
         boolean enabled = section.getBoolean("enabled", true);
@@ -61,6 +61,10 @@ public final class ProductCatalogLoader {
         if (!ID.matcher(group).matches()) throw new IllegalArgumentException("missing or invalid group");
         String provider = section.getString("billing.provider", "");
         if (provider.isBlank()) throw new IllegalArgumentException("billing provider is missing");
+        if (provider.equals("votingplugin")) {
+            provider = "vault";
+            warnings.add("Product " + id + " uses a legacy currency setting; its numeric price is now charged in Ark.");
+        }
         if (!billingProviders.contains(provider)) throw new IllegalArgumentException("unknown billing provider " + provider);
         int price = section.getInt("billing.price", -1);
         if (price < 0) throw new IllegalArgumentException("negative or missing price");

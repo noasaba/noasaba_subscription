@@ -64,33 +64,33 @@ class ShopCatalogTest {
         Path products=temp.resolve("shop.yml"),items=temp.resolve("shop-items.yml");
         Files.writeString(products,"schema-version: 1\nproducts: {}\n");
         Files.writeString(items,"items: {}\n");
-        var catalog=new ShopCatalogLoader(Set.of("votingplugin")).load(products.toFile(),items.toFile());
+        var catalog=new ShopCatalogLoader(Set.of("vault")).load(products.toFile(),items.toFile());
         assertTrue(catalog.products().isEmpty());assertTrue(catalog.warnings().isEmpty());
     }
     @Test void invalidShopRootIsRejected() throws Exception {
         Path products=temp.resolve("shop.yml"),items=temp.resolve("shop-items.yml");
         Files.writeString(products,"schema-version: 2\nproducts: {}\n");Files.writeString(items,"items: {}\n");
         assertThrows(org.bukkit.configuration.InvalidConfigurationException.class,
-                ()->new ShopCatalogLoader(Set.of("votingplugin")).load(products.toFile(),items.toFile()));
+                ()->new ShopCatalogLoader(Set.of("vault")).load(products.toFile(),items.toFile()));
     }
 
     @Test void shopRevisionTracksEveryCustomerVisibleTerm() throws Exception {
-        String initial=ShopCatalogLoader.revision("tonic","icon","potions","Haste Tonic",List.of("A custom potion"),10,"votingplugin",3,1,"immutable Bukkit ItemStack snapshot");
-        assertEquals(initial,ShopCatalogLoader.revision("tonic","icon","potions","Haste Tonic",List.of("A custom potion"),10,"votingplugin",3,1,"immutable Bukkit ItemStack snapshot"));
-        assertNotEquals(initial,ShopCatalogLoader.revision("tonic","icon","potions","Haste Elixir",List.of("A custom potion"),10,"votingplugin",3,1,"immutable Bukkit ItemStack snapshot"),"name is shown on the confirmation screen");
-        assertNotEquals(initial,ShopCatalogLoader.revision("tonic","icon","potions","Haste Tonic",List.of("Two powerful effects"),10,"votingplugin",3,1,"immutable Bukkit ItemStack snapshot"),"description is a purchase term");
-        assertNotEquals(initial,ShopCatalogLoader.revision("tonic","icon","brews","Haste Tonic",List.of("A custom potion"),10,"votingplugin",3,1,"immutable Bukkit ItemStack snapshot"),"category is part of the displayed item context");
-        assertNotEquals(initial,ShopCatalogLoader.revision("tonic","icon","potions","Haste Tonic",List.of("A custom potion"),20,"votingplugin",3,1,"immutable Bukkit ItemStack snapshot"),"sort order changes the catalog presentation");
-        assertNotEquals(initial,ShopCatalogLoader.revision("tonic","icon","potions","Haste Tonic",List.of("A custom potion"),10,"votingplugin",4,1,"immutable Bukkit ItemStack snapshot"),"price changes invalidate confirmation");
-        assertNotEquals(initial,ShopCatalogLoader.revision("tonic","icon","potions","Haste Tonic",List.of("A custom potion"),10,"votingplugin",3,2,"immutable Bukkit ItemStack snapshot"),"quantity changes invalidate confirmation");
-        assertNotEquals(initial,ShopCatalogLoader.revision("tonic","icon","potions","Haste Tonic",List.of("A custom potion"),10,"votingplugin",3,1,"changed Bukkit ItemStack snapshot"),"captured item changes invalidate confirmation");
+        String initial=ShopCatalogLoader.revision("tonic","icon","potions","Haste Tonic",List.of("A custom potion"),10,"vault",3,1,"immutable Bukkit ItemStack snapshot");
+        assertEquals(initial,ShopCatalogLoader.revision("tonic","icon","potions","Haste Tonic",List.of("A custom potion"),10,"vault",3,1,"immutable Bukkit ItemStack snapshot"));
+        assertNotEquals(initial,ShopCatalogLoader.revision("tonic","icon","potions","Haste Elixir",List.of("A custom potion"),10,"vault",3,1,"immutable Bukkit ItemStack snapshot"),"name is shown on the confirmation screen");
+        assertNotEquals(initial,ShopCatalogLoader.revision("tonic","icon","potions","Haste Tonic",List.of("Two powerful effects"),10,"vault",3,1,"immutable Bukkit ItemStack snapshot"),"description is a purchase term");
+        assertNotEquals(initial,ShopCatalogLoader.revision("tonic","icon","brews","Haste Tonic",List.of("A custom potion"),10,"vault",3,1,"immutable Bukkit ItemStack snapshot"),"category is part of the displayed item context");
+        assertNotEquals(initial,ShopCatalogLoader.revision("tonic","icon","potions","Haste Tonic",List.of("A custom potion"),20,"vault",3,1,"immutable Bukkit ItemStack snapshot"),"sort order changes the catalog presentation");
+        assertNotEquals(initial,ShopCatalogLoader.revision("tonic","icon","potions","Haste Tonic",List.of("A custom potion"),10,"vault",4,1,"immutable Bukkit ItemStack snapshot"),"price changes invalidate confirmation");
+        assertNotEquals(initial,ShopCatalogLoader.revision("tonic","icon","potions","Haste Tonic",List.of("A custom potion"),10,"vault",3,2,"immutable Bukkit ItemStack snapshot"),"quantity changes invalidate confirmation");
+        assertNotEquals(initial,ShopCatalogLoader.revision("tonic","icon","potions","Haste Tonic",List.of("A custom potion"),10,"vault",3,1,"changed Bukkit ItemStack snapshot"),"captured item changes invalidate confirmation");
     }
 
     @Test void decimalPriceAndProviderAreIncludedInTheShopRevision() throws Exception {
         var first=ShopCatalogLoader.revision("tonic","icon","potions","Tonic",List.of(),1,"vault",new java.math.BigDecimal("20.50"),1,"snapshot");
         assertEquals(first,ShopCatalogLoader.revision("tonic","icon","potions","Tonic",List.of(),1,"vault",new java.math.BigDecimal("20.5"),1,"snapshot"));
         assertNotEquals(first,ShopCatalogLoader.revision("tonic","icon","potions","Tonic",List.of(),1,"vault",new java.math.BigDecimal("20.51"),1,"snapshot"));
-        assertNotEquals(first,ShopCatalogLoader.revision("tonic","icon","potions","Tonic",List.of(),1,"votingplugin",new java.math.BigDecimal("20"),1,"snapshot"));
+        assertNotEquals(first,ShopCatalogLoader.revision("tonic","icon","potions","Tonic",List.of(),1,"legacy",new java.math.BigDecimal("20"),1,"snapshot"));
     }
 
     @Test void replacingCapturedItemUpdatesSharedSkusWithoutConsumingTheHeldItem() throws Exception {
@@ -179,6 +179,16 @@ class ShopCatalogTest {
         assertTrue(catalog.warnings().isEmpty());
     }
 
+    @Test void legacyVotePointCatalogPriceIsPreservedAndChargedInArk() throws Exception {
+        String legacy=documentedSkuYaml().replace("provider: vault", "provider: votingplugin");
+        var catalog=loadSkuYaml(legacy);
+        var product=catalog.products().get("haste_tonic");
+        assertNotNull(product,"legacy catalog should stay purchasable through the Ark provider");
+        assertEquals("vault",product.billingProvider());
+        assertEquals(new java.math.BigDecimal("20.5"),product.price());
+        assertTrue(catalog.warnings().stream().anyMatch(warning->warning.contains("numeric price is now charged in Ark")));
+    }
+
     @Test void conflictingFlatAndNestedBillingValuesDisableSkuWithClearWarning() throws Exception {
         YamlConfiguration documented=new YamlConfiguration();
         documented.loadFromString(documentedSkuYaml());
@@ -208,7 +218,7 @@ class ShopCatalogTest {
         YamlConfiguration capturedItems=new YamlConfiguration();
         capturedItems.set("items.haste_tonic","captured-item-fixture");
         Files.writeString(items,capturedItems.saveToString());
-        ShopCatalogLoader loader=new ShopCatalogLoader(Set.of("votingplugin","vault"),
+        ShopCatalogLoader loader=new ShopCatalogLoader(Set.of("vault"),
                 ignored->new ItemStack(Material.STONE),ignored->"fixture-item-snapshot");
         return loader.load(products.toFile(),items.toFile());
     }

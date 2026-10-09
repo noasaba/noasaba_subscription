@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "com.noasaba"
-version = "0.7.7"
+version = "0.7.8"
 
 repositories {
     mavenCentral()
@@ -19,7 +19,6 @@ dependencies {
     compileOnly("org.spigotmc:spigot-api:26.2-R0.1-SNAPSHOT")
     compileOnly("net.luckperms:api:5.5")
     compileOnly("net.william278.huskhomes:huskhomes-bukkit:4.11")
-    compileOnly("com.bencodez:votingplugin:7.1.1")
     compileOnly("me.clip:placeholderapi:2.12.3")
     implementation("org.xerial:sqlite-jdbc:3.50.3.0")
     testImplementation(platform("org.junit:junit-bom:5.13.4"))

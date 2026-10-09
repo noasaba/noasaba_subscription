@@ -14,33 +14,35 @@ Product ID は永続IDです。`a-z`、`0-9`、`_`、`-` のみ、最大64文字
 schema-version: 1
 products:
   home_2:
-    enabled: false
+    enabled: true
     group: homes
     display:
-      name: "Home 2"
+      name: "Home +2"
       material: CHEST
       order: 10
       description:
-        - "Homeを最大2件まで利用できます"
+        - "Homeを合計5件まで利用できます"
     billing:
-      provider: vault # or votingplugin
-      price: 10000
-      period: 30d
+      provider: vault # Ark via the Vault Economy service
+      price: 1200
+      period: 6d
       auto-renew:
         allowed: true
-        default: true
+        default: false
     entitlements:
       - type: huskhomes-home-limit
-        limit: 2
+        limit: 5
 ```
 
-`billing.provider` は `vault`（JeconなどVault Economy）または `votingplugin` です。`vault` の価格はEconomyの整数通貨単位で指定します。`price` が0以下の商品は購入できません。既定商品 `home_2`、`home_3`、`home_plus` はそれぞれVault 10000、20000、30000で非公開です。HomeプランGUIで価格を入力した後、公開確認を完了すると購入画面に表示されます。`period` は正の整数と `s`、`m`、`h`、`d` の組み合わせです。GUIは有効な商品を `display.order`、次にID順に表示し、21件ごとにページを作ります。`/shop` の **HOME枠を増やす** は `group: homes` の商品だけを表示します。Home上限は基本枠を含む合計値です。たとえば基本枠が2件で合計上限3件なら、契約中に使える枠は1件増えます。
+`billing.provider` は `vault` 固定です。価格はArkで、Homeプランは整数、現物商品は小数6桁まで指定できます。`price` が0以下の商品は購入できません。標準の `home_2` はHome合計5枠・6日・1,200 ark、`home_3` は合計6枠・9日・1,800 arkです。どちらも標準で公開され、自動更新は初期OFFです。HomeプランGUIから価格・期間・上限を編集して再公開できます。旧カタログの `votingplugin` 設定は数値を保ったままArk課金に読み替え、ログに警告を出します。`period` は正の整数と `s`、`m`、`h`、`d` の組み合わせです。GUIは有効な商品を `display.order`、次にID順に表示し、21件ごとにページを作ります。`/shop` はHome/PublicHomeの購入を最初に表示し、**現物商品へ戻る** からItemStack商品を開きます。Home上限は基本枠を含む合計値です。
+
+既存の`products.yml`では、旧標準のHome +2／+3設定が未編集のまま残っている場合に限り、起動時に新しいArk価格・期間・Home合計上限へ移行します。価格や特典などを管理者が変更したプランは上書きしません。
 
 ## 購入GUI
 
-`/sub`の商品一覧では期間、設定済み通貨での価格、自動更新の初期設定、現在の同一group契約を表示します。商品を選ぶと確認画面に進み、付与されるHome枠・PublicHome枠・permission、現在の契約、今回の請求額、購入後の残高を確認できます。同一groupの契約が有効な場合は、現在の商品と期限を表示し、切替商品は「次回契約に予約」として案内します（その場では請求されません）。
+`/shop` と `/sub` の商品一覧ではArk価格、期間、自動更新の初期設定、現在の同一group契約を表示します。商品を選ぶと確認画面に進み、Home/PublicHome枠、現在の契約、今回のArk請求額、購入後のArk残高を確認できます。購入時に一度だけ課金されます。自動更新は初期OFFで、契約画面から任意でONにできます。同一groupの契約が有効な場合は、切替商品を次回契約として予約します（その場では請求されません）。
 
-プレイヤーは `/shop` → **HOME枠を増やす** からHome/PublicHome専用一覧を開けます。カードと購入確認にはHomeの合計上限（基本枠を含む）、PublicHome上限、期間、価格が表示されます。Home枠は現物アイテムではなく、契約期間中の権利です。Home上限3のプランは、基本枠2の環境なら1枠追加に相当します。
+プレイヤーは `/shop` からHome/PublicHome専用一覧を直接開けます。カードと購入確認にはHomeの合計上限（基本枠を含む）、PublicHome上限、期間、Ark価格が表示されます。Home枠は現物アイテムではなく、契約期間中の権利です。
 
 一覧の「契約管理」から、全groupの契約、期限、自動更新状態、予約済みの次回商品を確認できます。契約カードを選ぶと自動更新を変更できます。ONにすると期限日に次期分を請求し、OFFにすると期限までは特典を使えて次回請求を停止します。ON/OFFの変更時点では請求しません。商品側で自動更新不可の場合はONにできません。
 
@@ -62,6 +64,8 @@ provider名とentitlement typeは大文字小文字を区別します。未知�
 
 表示だけの変更は契約に影響しません。決済条件または特典を変更しても現在の契約期間中は保存済みの条件を維持します。保存済みrevisionと現在の商品revisionが異なる自動更新は安全のため実行せず、期間終了として処理します。商品を無効化または削除しても現在の期限前に特典を剥がしません。期限後は更新せず、特典投影から外します。次回商品の予約は次の更新時に適用されます。
 
+VotingPluginからArkへ移行する場合、既存の有効契約の特典は保存済み期限まで続きます。通貨providerの変更で商品revisionが変わるため、旧契約は自動で再課金されず期限日に終了します。継続する場合は、Ark価格の商品をプレイヤーが明示的に購入・予約してください。過去の決済履歴には実際の決済元を監査用に残し、Arkへ読み替えません。旧カタログに残る価格設定だけは、同じ数値のArk価格として読み込みます。
+
 ## 商品追加例
 
 ```yaml
@@ -74,8 +78,8 @@ provider名とentitlement typeは大文字小文字を区別します。未知�
       order: 100
       description: ["チャット装飾を有効にします"]
     billing:
-      provider: votingplugin
-      price: 5
+      provider: vault
+      price: 5.50
       period: 30d
       auto-renew:
         allowed: true
@@ -85,7 +89,7 @@ provider名とentitlement typeは大文字小文字を区別します。未知�
         nodes: "chat.color"
 ```
 
-新しいJava実装が必要なのは新しいbilling providerやentitlementの種類を追加するときだけです。既存typeを組み合わせた商品追加は設定だけで行います。
+新しいJava実装が必要なのは新しいentitlementの種類を追加するときだけです。既存typeを組み合わせた商品追加は設定だけで行います。課金通貨はArkに統一しています。
 
 ## Public API
 

@@ -1,7 +1,7 @@
 # Leave empty to create and persist a new disposable offline UUID in this helper's data folder.
 buyer-uuid: ""
 product-id: command_potion_e2e
-price-points: 3
+price-ark: 3.0
 # Uses an isolated offline UUID and a preconfigured, published `homes` product.
 home-buyer-uuid: ""
 home-product-id: home_3

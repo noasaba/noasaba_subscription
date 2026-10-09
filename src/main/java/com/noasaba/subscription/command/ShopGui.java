@@ -37,7 +37,10 @@ public final class ShopGui implements Listener {
     private final Set<UUID> searchPrompts=ConcurrentHashMap.newKeySet();
     public ShopGui(SubscriptionPlugin plugin){this.plugin=plugin;}
 
-    public void open(Player player){openCategories(player);}
+    /** /shop opens the beginner-friendly Home plan catalog; physical goods remain one click away. */
+    public void open(Player player){plugin.gui().openFromShop(player);}
+    /** Opens the physical-goods catalog from the Home-first /shop route. */
+    public void openItems(Player player){openCategories(player);}
     public void search(Player player,String query){
         try{String normalized=normalizeQuery(query);if(normalized==null){openCategories(player);return;}openProducts(player,"",0,normalized);}
         catch(IllegalArgumentException invalid){player.sendMessage(ChatColor.RED+invalid.getMessage());}
@@ -59,8 +62,8 @@ public final class ShopGui implements Listener {
         inv.setItem(47,icon(Material.ENDER_CHEST,ChatColor.AQUA+"Home・PublicHomeを契約",List.of(
                 ChatColor.GRAY+"Home枠や公開権の期間プランを選ぶ",
                 ChatColor.GRAY+"例: 通常2枠なら、合計3枠の契約で+1枠",
-                ChatColor.GRAY+"価格とJecon残高を確認して購入")));
-        inv.setItem(4,icon(Material.GOLD_INGOT,ChatColor.GOLD+"支払い方法",List.of(ChatColor.GRAY+"通貨は商品ごとに表示されます")));
+                ChatColor.GRAY+"価格とArk残高を確認して購入")));
+        inv.setItem(4,icon(Material.GOLD_INGOT,ChatColor.GOLD+"支払い通貨: Ark",List.of(ChatColor.GRAY+"すべてArkで購入できます")));
         player.openInventory(inv);
     }
     public void openHistory(Player player){openHistory(player,0);}
@@ -105,7 +108,7 @@ public final class ShopGui implements Listener {
         int start=page*PAGE_SIZE;
         if(products.isEmpty())inv.setItem(22,icon(Material.BARRIER,needle==null?ChatColor.YELLOW+"このカテゴリに商品はありません":ChatColor.YELLOW+"商品が見つかりません",List.of(needle==null?ChatColor.GRAY+"別のカテゴリを選んでください":ChatColor.GRAY+"別のキーワードで検索してください")));
         for(int i=0;i<PAGE_SIZE&&start+i<products.size();i++){ShopProduct product=products.get(start+i);int slot=slot(i);holder.products.put(slot,product);inv.setItem(slot,productIcon(product));}
-        inv.setItem(4,icon(Material.GOLD_INGOT,ChatColor.GOLD+"決済方法",List.of(ChatColor.GRAY+"商品詳細で通貨と残高を確認できます")));
+        inv.setItem(4,icon(Material.GOLD_INGOT,ChatColor.GOLD+"支払い通貨: Ark",List.of(ChatColor.GRAY+"価格とArk残高を購入前に確認できます")));
         inv.setItem(49,icon(Material.ARROW,ChatColor.GREEN+"カテゴリへ戻る",List.of()));
         if(page>0)inv.setItem(45,icon(Material.ARROW,ChatColor.GREEN+"前のページ",List.of()));if(page+1<pages)inv.setItem(53,icon(Material.ARROW,ChatColor.GREEN+"次のページ",List.of()));
         player.openInventory(inv);
@@ -185,7 +188,7 @@ public final class ShopGui implements Listener {
         return new ProductPresentation(configuredName,List.copyOf(lore));
     }
     static ProductPresentation productPresentation(String configuredName,String capturedName,List<String> capturedLore,List<String> description,int price){
-        return productPresentation(configuredName,capturedName,capturedLore,description,price+" Vote Point");
+        return productPresentation(configuredName,capturedName,capturedLore,description,price+" ark");
     }
     private String formatted(String provider,BigDecimal amount){
         try{return plugin.shopService().formatAmount(provider,amount);}
@@ -198,7 +201,7 @@ public final class ShopGui implements Listener {
     private static void frameSmall(Inventory inv){for(int i=0;i<27;i++)if(i/9==0||i/9==2||i%9==0||i%9==8)inv.setItem(i,icon(Material.GRAY_STAINED_GLASS_PANE," ",List.of()));}
     private static ItemStack icon(Material material,String name,List<String> lore){ItemStack item=new ItemStack(material);ItemMeta meta=item.getItemMeta();if(meta!=null){meta.setDisplayName(name);meta.setLore(lore);item.setItemMeta(meta);}return item;}
     private static String pretty(String s){return Arrays.stream(s.split("[-_]" )).map(x->x.isEmpty()?x:Character.toUpperCase(x.charAt(0))+x.substring(1)).reduce((a,b)->a+" "+b).orElse(s);}
-    private static String stateLabel(ShopOrderState state){return switch(state){case COMPLETED->"配送完了";case DELIVERY_PENDING->"配送待ち";case DELIVERING->"配送確認中";case MANUAL_REVIEW,AMBIGUOUS->"管理者確認中";case PREPARED,DEBITTING->"処理中";case INSUFFICIENT_FUNDS->"ポイント不足";case FAILED->"失敗";};}
+    private static String stateLabel(ShopOrderState state){return switch(state){case COMPLETED->"配送完了";case DELIVERY_PENDING->"配送待ち";case DELIVERING->"配送確認中";case MANUAL_REVIEW,AMBIGUOUS->"管理者確認中";case PREPARED,DEBITTING->"処理中";case INSUFFICIENT_FUNDS->"Ark不足";case FAILED->"失敗";};}
     private boolean viewing(Player p,Holder h){return p.isOnline()&&p.getOpenInventory().getTopInventory()==h.inventory;}
     private abstract static class Holder implements InventoryHolder{Inventory inventory;public Inventory getInventory(){return inventory;}}
     private static final class CategoryHolder extends Holder{final List<String> categories;final int page,pages;CategoryHolder(List<String> c,int page,int pages){categories=c;this.page=page;this.pages=pages;}}
