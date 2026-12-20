@@ -1,4 +1,4 @@
-name: Paper build and Crafty publish
+name: Paper build for Crafty
 on:
   push:
     branches: [master]
@@ -47,77 +47,3 @@ jobs:
           name: paper-plugins
           path: ci-output/
           if-no-files-found: error
-  publish:
-    needs: build
-    if: github.repository == 'noasaba/noasaba_subscription' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 18
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: paper-plugins
-      - name: Check federation
-        env:
-          ID: ${{ vars.TS_CLIENT_ID }}
-          AUD: ${{ vars.TS_AUDIENCE }}
-        run: |
-          if [[ -z "$ID" || -z "$AUD" ]]; then
-            echo "::error::Configure Tailscale OIDC (TS_CLIENT_ID and TS_AUDIENCE) for main"
-            exit 1
-          fi
-      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c
-        with:
-          oauth-client-id: ${{ vars.TS_CLIENT_ID }}
-          audience: ${{ vars.TS_AUDIENCE }}
-          tags: tag:resourcegenerator-ci
-      - name: Register NoasabaSubscription in Crafty
-        shell: bash
-        env:
-          CRAFTY_URL: ${{ vars.CRAFTY_URL }}
-          CRAFTY_PUBLISH_TOKEN: ${{ secrets.CRAFTY_PUBLISH_TOKEN }}
-          CRAFTY_PLUGIN_ID: ${{ vars.CRAFTY_PLUGIN_ID }}
-          PLUGIN_RELEASE_TYPE: release
-          PLUGIN_GAME_VERSIONS: '[]'
-          PLUGIN_LOADERS: '["paper"]'
-        run: |
-          set -euo pipefail
-          [[ "$CRAFTY_URL" == "https://manage.noasaba.com" && -n "$CRAFTY_PUBLISH_TOKEN" ]]
-          [[ "$CRAFTY_PLUGIN_ID" =~ ^[0-9a-f]{32}$ ]]
-          PLUGIN_JAR="NoasabaSubscription.jar"
-          PLUGIN_VERSION="$(cat NoasabaSubscription.version)"
-          [[ "$PLUGIN_VERSION" =~ ^[a-zA-Z0-9._+-]{1,128}$ ]]
-          case "${PLUGIN_VERSION,,}" in
-            *alpha*|*snapshot*) PLUGIN_RELEASE_TYPE=alpha ;;
-            *beta*|*-rc*) PLUGIN_RELEASE_TYPE=beta ;;
-          esac
-          sha256="$(sha256sum "$PLUGIN_JAR" | cut -d ' ' -f 1)"
-          sha512="$(sha512sum "$PLUGIN_JAR" | cut -d ' ' -f 1)"
-          metadata="$(jq -cn \
-            --arg release_key "$GITHUB_SHA" \
-            --arg version_number "$PLUGIN_VERSION" \
-            --arg release_type "$PLUGIN_RELEASE_TYPE" \
-            --argjson game_versions "$PLUGIN_GAME_VERSIONS" \
-            --argjson loaders "$PLUGIN_LOADERS" \
-            --arg commit_sha "$GITHUB_SHA" \
-            --arg repository "https://github.com/$GITHUB_REPOSITORY" \
-            --arg tag "$GITHUB_REF_NAME" \
-            --arg workflow_run_url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
-            --arg expected_sha256 "$sha256" \
-            --arg expected_sha512 "$sha512" \
-            '{release_key:$release_key,version_number:$version_number,release_type:$release_type,game_versions:$game_versions,loaders:$loaders,commit_sha:$commit_sha,repository:$repository,tag:$tag,workflow_run_url:$workflow_run_url,expected_sha256:$expected_sha256,expected_sha512:$expected_sha512}')"
-          response="$(mktemp)"
-          trap 'rm -f "$response"' EXIT
-          curl --http1.1 --header 'Expect:' --fail-with-body --output "$response" --max-time 450 --connect-timeout 30 --silent --show-error --write-out 'HTTP %{http_code} uploaded=%{size_upload} seconds=%{time_total}\n' \
-            --request POST \
-            --header @- \
-            --header "Idempotency-Key: $GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$CRAFTY_PLUGIN_ID" \
-            --form-string "metadata=$metadata" \
-            --form "file=@$PLUGIN_JAR;type=application/java-archive" \
-            "$CRAFTY_URL/api/v2/crafty/plugin-manager/$CRAFTY_PLUGIN_ID/publish/" <<< "Authorization: Bearer $CRAFTY_PUBLISH_TOKEN" || {
-              jq -r '.error | strings | select(test("^[A-Z_]{3,60}$"))' "$response" 2>/dev/null || true
-              exit 1
-            }
-          jq -e '.status == "ok" or .status == "success"' "$response" >/dev/null
