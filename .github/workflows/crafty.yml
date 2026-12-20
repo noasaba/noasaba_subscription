@@ -51,7 +51,7 @@ jobs:
     needs: build
     if: github.repository == 'noasaba/noasaba_subscription' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
-    timeout-minutes: 6
+    timeout-minutes: 18
     permissions:
       contents: read
       id-token: write
@@ -108,10 +108,16 @@ jobs:
             --arg expected_sha256 "$sha256" \
             --arg expected_sha512 "$sha512" \
             '{release_key:$release_key,version_number:$version_number,release_type:$release_type,game_versions:$game_versions,loaders:$loaders,commit_sha:$commit_sha,repository:$repository,tag:$tag,workflow_run_url:$workflow_run_url,expected_sha256:$expected_sha256,expected_sha512:$expected_sha512}')"
-          curl --fail --output /dev/null --max-time 60 --silent --show-error \
+          response="$(mktemp)"
+          trap 'rm -f "$response"' EXIT
+          curl --http1.1 --header 'Expect:' --fail-with-body --output "$response" --max-time 450 --connect-timeout 30 --silent --show-error --write-out 'HTTP %{http_code} uploaded=%{size_upload} seconds=%{time_total}\n' \
             --request POST \
             --header @- \
-            --header "Idempotency-Key: $GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --header "Idempotency-Key: $GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$CRAFTY_PLUGIN_ID" \
             --form-string "metadata=$metadata" \
             --form "file=@$PLUGIN_JAR;type=application/java-archive" \
-            "$CRAFTY_URL/api/v2/crafty/plugin-manager/$CRAFTY_PLUGIN_ID/publish/" <<< "Authorization: Bearer $CRAFTY_PUBLISH_TOKEN"
+            "$CRAFTY_URL/api/v2/crafty/plugin-manager/$CRAFTY_PLUGIN_ID/publish/" <<< "Authorization: Bearer $CRAFTY_PUBLISH_TOKEN" || {
+              jq -r '.error | strings | select(test("^[A-Z_]{3,60}$"))' "$response" 2>/dev/null || true
+              exit 1
+            }
+          jq -e '.status == "ok" or .status == "success"' "$response" >/dev/null
