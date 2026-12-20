@@ -1,0 +1,117 @@
+name: Paper build and Crafty publish
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Build and verify Paper artifacts
+        run: |
+          set -euo pipefail
+          rm -rf -- .gradle
+          bash gradlew --no-daemon clean test shadowJar
+          mkdir ci-output
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          import re, shutil
+          jars = [p for p in Path('.').glob('build/libs/*.jar')
+                  if not p.name.startswith('original-')
+                  and not p.name.endswith(('-plain.jar', '-sources.jar', '-javadoc.jar'))]
+          if len(jars) != 1:
+              raise SystemExit(f'Expected one plugin JAR, found {jars}')
+          with ZipFile(jars[0]) as jar:
+              if jar.testzip() or jar.namelist().count('plugin.yml') != 1:
+                  raise SystemExit('Invalid plugin JAR')
+              fields = dict(re.findall(r'^(name|version):[ \t]*([^#\r\n]+)', jar.read('plugin.yml').decode(), re.M))
+              name, version = [fields[k].strip().strip("'\"") for k in ('name', 'version')]
+              if name != 'NoasabaSubscription' or not re.fullmatch(r'[A-Za-z0-9._+-]{1,128}', version):
+                  raise SystemExit('Unexpected plugin identity or version')
+          shutil.copyfile(jars[0], 'ci-output/NoasabaSubscription.jar')
+          Path('ci-output/NoasabaSubscription.version').write_text(version)
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: paper-plugins
+          path: ci-output/
+          if-no-files-found: error
+  publish:
+    needs: build
+    if: github.repository == 'noasaba/noasaba_subscription' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: paper-plugins
+      - name: Check federation
+        env:
+          ID: ${{ vars.TS_CLIENT_ID }}
+          AUD: ${{ vars.TS_AUDIENCE }}
+        run: |
+          if [[ -z "$ID" || -z "$AUD" ]]; then
+            echo "::error::Configure Tailscale OIDC (TS_CLIENT_ID and TS_AUDIENCE) for main"
+            exit 1
+          fi
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c
+        with:
+          oauth-client-id: ${{ vars.TS_CLIENT_ID }}
+          audience: ${{ vars.TS_AUDIENCE }}
+          tags: tag:resourcegenerator-ci
+      - name: Register NoasabaSubscription in Crafty
+        shell: bash
+        env:
+          CRAFTY_URL: ${{ vars.CRAFTY_URL }}
+          CRAFTY_PUBLISH_TOKEN: ${{ secrets.CRAFTY_PUBLISH_TOKEN }}
+          CRAFTY_PLUGIN_ID: ${{ vars.CRAFTY_PLUGIN_ID }}
+          PLUGIN_RELEASE_TYPE: release
+          PLUGIN_GAME_VERSIONS: '[]'
+          PLUGIN_LOADERS: '["paper"]'
+        run: |
+          set -euo pipefail
+          [[ "$CRAFTY_URL" == "https://manage.noasaba.com" && -n "$CRAFTY_PUBLISH_TOKEN" ]]
+          [[ "$CRAFTY_PLUGIN_ID" =~ ^[0-9a-f]{32}$ ]]
+          PLUGIN_JAR="NoasabaSubscription.jar"
+          PLUGIN_VERSION="$(cat NoasabaSubscription.version)"
+          [[ "$PLUGIN_VERSION" =~ ^[a-zA-Z0-9._+-]{1,128}$ ]]
+          case "${PLUGIN_VERSION,,}" in
+            *alpha*|*snapshot*) PLUGIN_RELEASE_TYPE=alpha ;;
+            *beta*|*-rc*) PLUGIN_RELEASE_TYPE=beta ;;
+          esac
+          sha256="$(sha256sum "$PLUGIN_JAR" | cut -d ' ' -f 1)"
+          sha512="$(sha512sum "$PLUGIN_JAR" | cut -d ' ' -f 1)"
+          metadata="$(jq -cn \
+            --arg release_key "$GITHUB_SHA" \
+            --arg version_number "$PLUGIN_VERSION" \
+            --arg release_type "$PLUGIN_RELEASE_TYPE" \
+            --argjson game_versions "$PLUGIN_GAME_VERSIONS" \
+            --argjson loaders "$PLUGIN_LOADERS" \
+            --arg commit_sha "$GITHUB_SHA" \
+            --arg repository "https://github.com/$GITHUB_REPOSITORY" \
+            --arg tag "$GITHUB_REF_NAME" \
+            --arg workflow_run_url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --arg expected_sha256 "$sha256" \
+            --arg expected_sha512 "$sha512" \
+            '{release_key:$release_key,version_number:$version_number,release_type:$release_type,game_versions:$game_versions,loaders:$loaders,commit_sha:$commit_sha,repository:$repository,tag:$tag,workflow_run_url:$workflow_run_url,expected_sha256:$expected_sha256,expected_sha512:$expected_sha512}')"
+          curl --fail --output /dev/null --max-time 60 --silent --show-error \
+            --request POST \
+            --header @- \
+            --header "Idempotency-Key: $GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --form-string "metadata=$metadata" \
+            --form "file=@$PLUGIN_JAR;type=application/java-archive" \
+            "$CRAFTY_URL/api/v2/crafty/plugin-manager/$CRAFTY_PLUGIN_ID/publish/" <<< "Authorization: Bearer $CRAFTY_PUBLISH_TOKEN"
